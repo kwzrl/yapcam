@@ -380,7 +380,13 @@ marker action to this API. It synchronizes an event before returning:
 markers include `id`, `segmentIndex`, `segmentNs`, `srcNs`. Recovery's existing
 journal repair preserves complete marker lines inside recovered media and removes
 truncated/out-of-range lines. Marker position follows the same pause/cut mapping
-as other input events. Core/editor must expose markers on the edited timeline.
+as other input events. Core now consumes these events directly through `Project.markers()` returning
+`TimelineMarker` records (`markerID`, `segmentNs`, `srcNs`, `tlNs`, `clipID` and a
+unique occurrence `id`). UI forwards its marker action to capture's `addMarker()`;
+editor uses `tlNs` for edited display/snapping. Core maps cuts/speed/repeated source;
+consumers should not calculate edited positions from the recorder's elapsed meter.
+The capture module/test target remains independent of Core. Core's marker tests
+on integrated main f611874 use the same marker_id event bytes, including resume.
 
 `CapturePreflight.check(options:sources:)` returns typed issues for silent camera,
 missing auxiliary inputs, denied/undetermined selected-input permissions, closed
@@ -458,3 +464,179 @@ capture_gap_selftest display off
 Each run includes pause/resume and two markers. Audio-off must not leave system.m4a;
 app-selected output must contain only the chosen tone with no video exclusions
 caused by the audio choice. Native success is not implied by parser/unit tests.
+
+## Round 3: German/English speech files
+
+These tests measure file processing, not microphone capture or user interaction.
+The generator uses installed Anna/Samantha voices, original scripts with names,
+spelled-out numbers and three fillers per language, and explicit 0.3–2 s pauses.
+Each file must be 60–90 s. Clean, seeded white-noise and 10 dB SNR mixture stems,
+known text, and PCM sentence-activity bounds stay outside Git. A successful `say`
+exit with zero samples is a failure, not a speech fixture (observed in the sandbox).
+
+From the repository root on the host:
+
+```zsh
+python3 Tests/YapcamCaptureTests/Tools/generate_speech.py \
+  "$HOME/Movies/Yapcam/QA/speech/capture-round3"
+zsh Tests/YapcamCaptureTests/Tools/run_speech.zsh --prepare-app \
+  "$HOME/Movies/Yapcam/QA/speech/capture-round3-tool/Yapcam.app"
+# This helper atomically claims QA/.app-lock, refuses any running Yapcam or
+# SpeechHarness process (also refuses an unreadable process list), and uses
+# LaunchServices. Never run Contents/MacOS/SpeechHarness directly for TCC testing.
+zsh Tests/YapcamCaptureTests/Tools/launch_speech.zsh \
+  "$HOME/Movies/Yapcam/QA/speech/capture-round3-tool/Yapcam.app" \
+  "$HOME/Movies/Yapcam/QA/speech/capture-round3" --request-speech
+python3 -B Tests/YapcamCaptureTests/Tools/speech_metrics.py \
+  "$HOME/Movies/Yapcam/QA/speech/capture-round3"
+```
+
+`--request-speech` is an explicit host-only authorization action and may show the
+Speech permission dialog. Omit it once access is granted. Missing/denied permission
+returns an actionable error; the ordinary library/tests never prompt. An existing
+derived package/result is not overwritten: each measurement run needs a fresh
+fixture directory. If launch is interrupted, the helper retains the lock because
+the app may still be running. Lead should remove it after confirming that this
+particular harness has exited. No process is killed by either script.
+
+The signed **debug** tool links the actual capture, core, render and editor modules
+without launching the main UI or playing audio. It writes `speech-probe.json`,
+per-language `outcomes.json`, capture `*-transcript.json`, lossless DSP derivatives,
+and `metrics.json`. It measures both clean and noisy recognition, applies actual
+`EditorModel` transcript cuts/filler removal/pause tightening to Rust-backed projects,
+and verifies retained source ranges at their start/midpoint/end, as well as duration.
+The player is a test double: no preview playback is claimed. Native AUSoundIsolation
+failure is reported separately from render's deterministic DSP chain.
+
+Metrics report WER substitutions/deletions/insertions (case/punctuation normalized;
+no number normalization), expected/recognized/aligned fillers, and median/maximum
+absolute sentence-boundary timing offsets with coverage. The timing truth is the
+first/last 10 ms PCM activity window at -45 dBFS of each independently synthesized
+sentence, **not** an invented alignment of its interior words. Report that limitation
+alongside timing results. DSP reporting independently decodes output with ffmpeg:
+input SNR from retained stems, gain-fitted SI-SDR before/after, input/output LUFS,
+peak dBFS, clipping count and exact duration. SI-SDR includes speech distortion;
+it is not a claim of isolated output noise power. Pumping/voice quality still need
+Lead's listening check. No clipping and a good loudness number cannot prove it.
+
+For offline acceptance, first complete authorization and local model installation,
+then disconnect **all** network interfaces in macOS settings and confirm with
+`scutil --nwi`. Copy only `clean.wav`, `noisy.wav`, `noise.wav`, `screen.mov` and
+`ground-truth.json` for each language into a new external fixture directory, and
+run the same guarded LaunchServices command there without `--request-speech`.
+Retain the network-state output and reports outside Git. No network settings are
+changed by these scripts. This run is pending on the host; the sandbox has no
+Speech permission and cannot certify offline recognition. All production window
+requests enforce `requiresOnDeviceRecognition = true`; no server fallback exists.
+A native request without a final callback times out after 60 s, cancels its task,
+and preserves the previously published transcript (deterministic regression tests).
+
+Local deterministic checks, requiring no speech models or permissions:
+
+```zsh
+python3 -B -m unittest discover -s Tests/YapcamCaptureTests/Tools -p 'test_*.py'
+zsh Tests/YapcamCaptureTests/Tools/run_speech.zsh --probe
+zsh Tests/YapcamCaptureTests/Tools/run_speech.zsh --contract
+swift test --disable-sandbox -j 4 --filter YapcamCaptureTests.OnDeviceSpeechPolicyTests
+```
+
+`--contract` uses explicit synthetic word times and the repository's synthetic video
+fixture: it verifies the editor/core data path, not recognition accuracy. Temporary
+tool/contract directories have cleanup traps/defers. The prepared signed app remains
+outside Git for Lead; delete it when host checks finish. `YAPCAM_SPEECH_SKIP_BUILD=1`
+reuses existing core/render/editor debug modules when SwiftPM is blocked by a native
+run, but always recompiles the current capture sources into its temporary static
+library. It never tests a stale capture API. Otherwise dependencies build normally.
+
+When SwiftPM's build lock is held by a stalled native run, the built speech tests
+can also run with the toolchain's `swiftpm-testing-helper` and the matching Xcode
+framework/library paths. This follows [Swift Testing's command-line runner guidance](https://github.com/swiftlang/swift-testing/blob/main/Documentation/CommandlineDebugging.md).
+
+### Round 3 addendum: keyterms and typed errors
+
+The additive public API is:
+
+```swift
+try await TranscriptionService().transcribe(
+    package: package, localeIdentifier: "de-DE", track: .microphone,
+    keyterms: ["Yapcam", "Clara Weiß"])
+```
+
+`keyterms` defaults to `[]`; existing callers need no change. Each segment/window
+forwards the array unchanged to `SFSpeechRecognitionRequest.contextualStrings`,
+while retaining `requiresOnDeviceRecognition=true`. Keyterms are neither logged
+nor written into transcript JSON. Forwarding is tested; an accuracy benefit from
+contextual bias is **unmeasured** until the authorized native run.
+
+`TranscriptionError.unsupportedLocale(String)` identifies a locale absent from
+Apple's supported locale list. `TranscriptionError.onDeviceModelNotInstalled(String)`
+identifies Apple's documented `kLSRErrorDomain` / `102` missing-assets callback.
+Generic outages and `supportsOnDeviceRecognition=false` remain
+`.onDeviceUnavailable(String)`: that Boolean alone does not prove missing assets.
+See [Apple's task error table](https://developer.apple.com/documentation/speech/sfspeechrecognitiontask/error)
+and [offline-support semantics](https://developer.apple.com/documentation/speech/sfspeechrecognizer/supportsondevicerecognition).
+The public service preserves these error types and the previously published
+transcript. No model download, network fallback or permission prompt was added.
+
+For a fresh debug build/test of current capture sources that does not use SwiftPM's
+build lock, run:
+
+```zsh
+zsh Tests/YapcamCaptureTests/Tools/run_speech_policy_tests.zsh
+```
+
+This builds a temporary capture static library and runs the actual policy and
+transcription regression files with Swift Testing; native opt-in checks stay
+skipped. Its EXIT trap removes the library, module cache and runner after the run.
+
+### F13: preserve earlier utterances and verify the native rerun
+
+The native baseline on main 8bce820 retained only the end of a 45-second request.
+Capture previously disabled interim results and extracted words only from the
+final result. It now requests interim results and merges each timestamped hypothesis
+into a per-window history: a revision replaces its overlapping suffix, and a later
+utterance preserves the earlier prefix. The final callback publishes the merged
+history. Each window has its own recognizer/history, and existing overlap ownership
+still emits a boundary word once. Errors/timeouts still fail atomically. PCM goes
+to Speech in independent packets of at most 4096 frames rather than one long buffer.
+
+`SpeechRecognitionResultsTests` injects partial utterances across two windows,
+with `isFinal` only on the last result, through the real recognition job and chunk
+collector. It verifies words at 1/20/44.6/54/64 seconds, cumulative corrections,
+no duplicate final callback/overlap, and byte-exact interleaved/planar stereo packets.
+These regressions and full capture tests pass; native speech accuracy after the fix
+must still be measured by Lead.
+
+A fresh input-only rerun is already prepared under `~/Movies/Yapcam/QA/speech/capture-f13`.
+A new signed debug tool is at `~/Movies/Yapcam/QA/speech/capture-f13-tool/Yapcam.app`.
+From the capture worktree **on the host**, honoring QA's app lock:
+
+```zsh
+zsh Tests/YapcamCaptureTests/Tools/launch_speech.zsh \
+  "$HOME/Movies/Yapcam/QA/speech/capture-f13-tool/Yapcam.app" \
+  "$HOME/Movies/Yapcam/QA/speech/capture-f13"
+python3 -B Tests/YapcamCaptureTests/Tools/speech_metrics.py \
+  "$HOME/Movies/Yapcam/QA/speech/capture-f13"
+```
+
+Speech permission is already granted; no authorization flag is required. Do not
+reuse a directory with derived packages: `prepare_speech_rerun.py SOURCE DESTINATION`
+creates a new external input-only run using hard links (copy fallback), preserving
+all prior measurements. It refuses an existing destination and cleans only its own
+partial output if preparation fails.
+
+F13's AUSoundIsolation status -10876 is `kAudioUnitErr_NoConnection`, distinct from
+format errors and -10874 (too many frames). The offline AU still reports no input
+connection on Lead's host. Capture maps it to an explicit unavailable message that
+suggests Noise reduction / Podcast; it preserves the original and publishes no
+purported enhancement. The host-connection repair is unverified. Those presets use
+render's built-in high-pass/expander/compressor/normalizer/limiter, not this optional
+Apple isolation unit. See status for the exact recipes and measured baseline.
+
+Measurement fixes: FFmpeg may emit progress after the loudnorm JSON; parsing now
+accepts that trailing output. True filler positions are labeled in generated truth;
+the older fixtures infer the known sentence-leading hesitations. Dictionary matches
+elsewhere are separate candidates (German `um halb zehn` is not a filler). In
+addition to SNR/SI-SDR/LUFS/clipping, the report measures noise RMS in the final
+second only when the clean stem proves silence. Positive reduction means less
+noise; negative means more. None of these metrics certify absence of audible pumping.

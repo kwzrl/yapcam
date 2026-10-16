@@ -42,6 +42,8 @@ final class ProjectRenderSource: RenderProjectSource, @unchecked Sendable {
         return fx
     }
     func renderAudioRanges() throws -> [RenderAudioRange]? { try project.renderAudioRanges() }
+    /// Core's `audio.stereo_mic`: without this forward the default (true) hides the toggle's effect in preview and export.
+    func renderStereoMicrophone() throws -> Bool { try project.renderStereoMicrophone() }
     /// Music tracks (built-in and files) and click sounds, evaluated by core (`audio_overlays`). Without this
     /// forward the protocol default returns [] and all added audio is silently missing from preview and export.
     func renderAudioOverlays() throws -> [AudioOverlay] { try project.renderAudioOverlays() }
@@ -73,12 +75,23 @@ public final class CoreEditingProject: EditingProject {
         if clicksStale {
             clickCache = ((try? project.query("{\"q\":\"clicks\"}", as: [ClickRow].self)) ?? []).map(\.tlNs)
             keyCache = ((try? project.query("{\"q\":\"key_events\"}", as: [ClickRow].self)) ?? []).map(\.tlNs)
+            markerCache = ((try? project.markers()) ?? []).map(\.tlNs).sorted()
+            typingCache = ((try? project.typingSuggestions()) ?? []).flatMap { s in
+                s.ranges.map { TypingRecord(id: s.id, span: TimeSpan(startNs: $0.tlStartNs, endNs: $0.tlEndNs)) }
+            }.sorted { $0.span.startNs < $1.span.startNs }
             clicksStale = false
         }
         return clickCache
     }
     private var keyCache: [Int64] = []
     public var keyTimesNs: [Int64] { _ = clickTimesNs; return keyCache }
+    private var markerCache: [Int64] = []
+    public var markerTimesNs: [Int64] { _ = clickTimesNs; return markerCache }
+    private var typingCache: [TypingRecord] = []
+    public var typingRecords: [TypingRecord] {
+        _ = clickTimesNs
+        return typingCache
+    }
 
     public init(project: Project) {
         self.project = project
@@ -117,7 +130,12 @@ public final class CoreEditingProject: EditingProject {
         let rows = ((object["timeline"] as? [String: Any])?["clips"] as? [[String: Any]]) ?? []
         clips = rows.compactMap { r in
             guard let id = r["id"] as? String, let a = (r["src_start_ns"] as? NSNumber)?.int64Value, let b = (r["src_end_ns"] as? NSNumber)?.int64Value else { return nil }
-            return TimelineClip(id: id, srcStartNs: a, srcEndNs: b, speed: (r["speed"] as? NSNumber)?.doubleValue ?? 1)
+            var c = TimelineClip(id: id, srcStartNs: a, srcEndNs: b, speed: (r["speed"] as? NSNumber)?.doubleValue ?? 1)
+            if let st = r["settings"] as? [String: Any] {          // omitted settings mean the defaults
+                c.micGain = (st["mic_gain"] as? NSNumber)?.doubleValue ?? 1; c.systemGain = (st["system_gain"] as? NSNumber)?.doubleValue ?? 1
+                c.hideCursor = (st["hide_cursor"] as? Bool) ?? false; c.disableSmoothing = (st["disable_smoothing"] as? Bool) ?? false
+            }
+            return c
         }
         zooms = ((object["zooms"] as? [[String: Any]]) ?? []).compactMap { z in
             guard let id = z["id"] as? String, let a = (z["tl_start_ns"] as? NSNumber)?.int64Value, let b = (z["tl_end_ns"] as? NSNumber)?.int64Value else { return nil }
@@ -125,8 +143,16 @@ public final class CoreEditingProject: EditingProject {
             return TimelineZoom(id: id, startNs: a, endNs: b, mode: (z["mode"] as? String) == "auto" ? .auto : .manual,
                                 scale: (z["scale"] as? NSNumber)?.doubleValue ?? 2, focusX: target.first ?? 0.5, focusY: target.last ?? 0.5,
                                 easeInNs: (z["ease_in_ns"] as? NSNumber)?.int64Value ?? 0, easeOutNs: (z["ease_out_ns"] as? NSNumber)?.int64Value ?? 0,
-                                enabled: (z["enabled"] as? Bool) ?? true)
+                                enabled: (z["enabled"] as? Bool) ?? true,
+                                lens: Self.lens(z))
         }
+    }
+
+    private static func lens(_ z: [String: Any]) -> ZoomLensParams? {
+        guard (z["style"] as? String) == "lens" else { return nil }
+        let l = z["lens"] as? [String: Any] ?? [:]
+        func n(_ k: String, _ d: Double) -> Double { (l[k] as? NSNumber)?.doubleValue ?? d }
+        return ZoomLensParams(radius: n("radius", 0.35), bevel: n("bevel", 0.2), chromaticAberration: n("chromatic_aberration", 0.5))
     }
 
     private func map(_ c: EditorCommand) -> EditCommand {
@@ -134,6 +160,7 @@ public final class CoreEditingProject: EditingProject {
         case .split(let at): return .split(atNs: at)
         case .deleteRange(let a, let b): return .deleteRange(startNs: a, endNs: b)
         case .setSpeed(let id, let s): return .setSpeed(clipID: id, speed: s)
+        case .setClipSettings(let id, let patch): return .setClipSettings(clipID: id, patch: patch)
         case .addZoom(let s, let e, let scale, let fx, let fy):
             return .addZoom(ZoomSpec(startNs: s, endNs: e, target: [fx, fy], scale: scale))
         case .updateZoom(let id, let s, let e, let scale, let fx, let fy, let ei, let eo, let en, let mode):
@@ -150,17 +177,36 @@ public final class CoreEditingProject: EditingProject {
             if let en { patch["enabled"] = .bool(en) }
             if let mode { patch["mode"] = .string(mode.rawValue) }
             return .updateZoom(id: id, patch: patch)
+        case .insertZoom(let s, let e): return .insertTimelineItem(.zoom, startNs: s, durationNs: e - s)
+        case .setZoomLens(let id, let lens):
+            var patch: [String: JSONValue] = ["style": .string(lens == nil ? "classic" : "lens")]
+            if let l = lens { patch["lens"] = .object(["radius": .number(l.radius), "bevel": .number(l.bevel), "chromatic_aberration": .number(l.chromaticAberration)]) }
+            return .updateZoom(id: id, patch: patch)
         case .removeZoom(let id): return .removeZoom(id: id)
         case .set(let path, let v): return .set(path: path, value: v)
         case .autoZooms: return .autoZooms
         case .autoSpeedTyping(let speed): return .autoSpeedTyping(speed: speed)
         case .processSilence(let spans, let speed):
             return .processSilence(ranges: spans.map { SilenceRange(startNs: $0.startNs, endNs: $0.endNs) }, speed: speed)
+        case .applyTypingSuggestion(let id, let speed): return .applyTypingSuggestion(id: id, speed: speed)
+        case .dismissTypingSuggestion(let id): return .dismissTypingSuggestion(id: id)
+        case .restoreTypingSuggestions: return .restoreTypingSuggestions
         case .batch(let cs): return .batch(cs.map(map))
         }
     }
 
-    public func apply(_ command: EditorCommand) throws { try project.apply(map(command)); refresh() }
+    /// Structural timeline edits go through core's checked envelope (minimum clip/zoom lengths, atomic, history-safe).
+    private func isStructural(_ c: EditorCommand) -> Bool {
+        switch c {
+        case .split, .deleteRange, .addZoom, .insertZoom, .updateZoom, .setZoomLens, .processSilence: true
+        case .batch(let cs): cs.contains(where: isStructural)
+        default: false
+        }
+    }
+    public func apply(_ command: EditorCommand) throws {
+        let mapped = map(command)
+        try project.apply(isStructural(command) ? .timelineEdit(mapped) : mapped); refresh()
+    }
     public func undo() throws { try project.undo(); refresh() }
     public func redo() throws { try project.redo(); refresh() }
     public func save() throws { try project.save() }
@@ -176,6 +222,8 @@ public final class CoreEditingProject: EditingProject {
         guard let preset = BackgroundLibrary.preset(id: id) else { return nil }
         return await Task.detached(priority: .utility) { try? BackgroundLibrary.image(for: preset, width: 192, height: 108) }.value
     }
+    public var cameraRecipes: [CameraRecipe] { ((try? project.cameraStyleLibrary()) ?? []).map { CameraRecipe(id: $0.id, name: $0.name) } }
+    public func importCameraLUT(_ file: URL) throws { _ = try project.importCameraLUT(from: file); refresh() }
     public func importBackgroundImage(_ file: URL) throws { try project.importBackgroundImage(file); refresh() }
     public func exportPreset(to url: URL) throws { try project.exportPreset(to: url) }
     public func importPreset(from url: URL) throws { try project.importPreset(from: url); refresh() }
@@ -233,20 +281,55 @@ final class PreviewPlayerAdapter: PlaybackEngine {
     func pause() { player.pause() }
     func seek(toNs: Int64, precise: Bool) { player.seek(toNs: toNs, precise: precise) }
     func invalidate() { player.invalidate() }
+    func invalidateVisuals() { do { try player.invalidateVisuals() } catch { player.invalidate() } }
     func setSpeechEnhancement(_ settings: SpeechEnhancement?) throws { try player.setSpeechEnhancement(settings.map(\.render)) }
+    func setPreviewOptions(_ o: PreviewOptions) throws {
+        var s = player.previewSettings
+        s.maximumHeight = o.maxHeight
+        s.resolution = PreviewSettings.Resolution(rawValue: o.resolution) ?? .full
+        s.playbackRate = o.rate
+        try player.setPreviewSettings(s)
+        player.setMotionBlurEnabled(o.motionBlur)
+    }
 }
 
 struct RenderExportEngine: ExportEngine {
     let source: ProjectRenderSource
-    func run(_ request: ExportRequest, progress: @Sendable @escaping (Double) -> Void) async throws -> URL {
+
+    static func settings(for request: ExportRequest) -> ExportSettings {
         let (container, codec): (ExportSettings.Format, ExportSettings.Codec) = switch request.format {
         case .mp4h264: (.mp4, .h264); case .mp4hevc: (.mp4, .hevc); case .movh264: (.mov, .h264); case .gif: (.gif, .h264) }
-        let settings = ExportSettings(format: container, codec: codec, outputHeight: request.height, fps: request.fps, quality: request.quality,
-                                      includeAudio: request.includeAudio && request.format.supportsAudio,
-                                      speechEnhancement: request.speech.map(\.render))
+        let compression: ExportSettings.Compression? = request.compression.map {
+            switch $0 { case .studio: .studio; case .social: .social; case .web: .web; case .webLow: .webLow } }
+        return ExportSettings(format: container, codec: codec, outputHeight: request.height, fps: request.fps,
+                              quality: compression == nil ? request.quality : nil,
+                              includeAudio: request.includeAudio && request.format.supportsAudio,
+                              speechEnhancement: request.speech.map(\.render), compression: compression,
+                              gifHighQuality: request.gifHighQuality, gifDisableLoop: request.gifDisableLoop)
+    }
+
+    func estimate(for request: ExportRequest) -> ExportEstimateInfo? {
+        guard let frame = try? source.frame(atNs: 0),
+              let e = try? Self.settings(for: request).estimate(canvasWidth: frame.canvas_w, canvasHeight: frame.canvas_h,
+                                                                 durationNs: source.durationNs, hasAudio: request.includeAudio) else { return nil }
+        return ExportEstimateInfo(width: e.width, height: e.height, bytes: e.totalBytes, renderSeconds: e.renderSeconds)
+    }
+    func run(_ request: ExportRequest, progress: @Sendable @escaping (Double) -> Void) async throws -> URL {
+        try await run(request, progress: progress, status: { _ in })
+    }
+    func run(_ request: ExportRequest, progress: @Sendable @escaping (Double) -> Void,
+             status: @Sendable @escaping (ExportQueueStatus) -> Void) async throws -> URL {
+        let settings = Self.settings(for: request)
         return try await AtomicExport.run(to: request.destination) { temp in
             let exporter = try Exporter(project: source, settings: settings, destination: temp)
-            return try await exporter.run(progress: progress)
+            return try await exporter.run(progress: progress, status: { phase in
+                switch phase {
+                case .waiting: status(.waiting)
+                case .preparing: status(.preparing)
+                case .rendering: status(.rendering)
+                case .completed, .cancelled, .failed: break
+                }
+            })
         }
     }
 }

@@ -61,12 +61,31 @@ struct ColorRow: View {
     let title: String, path: String
     var opacity = false          // true: the picker edits alpha too
     var body: some View {
-        ColorPicker(title, selection: Binding(
-            get: { let c = model.color(path); return Color(.sRGB, red: c[0], green: c[1], blue: c[2], opacity: c[3]) },
-            set: { let n = NSColor($0).usingColorSpace(.sRGB) ?? .black
-                   model.set(path, color: [n.redComponent, n.greenComponent, n.blueComponent, n.alphaComponent].map { Double($0) }) }),
-                    supportsOpacity: opacity)
+        RestingColorPicker(title: title, opacity: opacity, get: { model.color(path) }, set: { model.set(path, color: $0) })
     }
+}
+
+/// Color well that previews locally while the wheel moves and commits once when it rests (or the view goes away), so one
+/// drag is one undo step, one journal write and one preview rebuild instead of one per tick.
+struct RestingColorPicker: View {
+    let title: String
+    var opacity = true
+    let get: () -> [Double]
+    let set: ([Double]) -> Void
+    var transform: ([Double]) -> [Double] = { $0 }        // e.g. keep the stored alpha for pickers without opacity
+    @State private var pending: [Double]?
+    @State private var task: Task<Void, Never>?
+    var body: some View {
+        ColorPicker(title, selection: Binding(
+            get: { let c = pending ?? get(); return Color(.sRGB, red: c[0], green: c[1], blue: c[2], opacity: opacity ? c[3] : 1) },
+            set: { let n = NSColor($0).usingColorSpace(.sRGB) ?? .black
+                   pending = [n.redComponent, n.greenComponent, n.blueComponent, opacity ? n.alphaComponent : get()[3]].map { Double($0) }
+                   task?.cancel()
+                   task = Task { try? await Task.sleep(for: .milliseconds(350)); if !Task.isCancelled { flush() } } }),
+                    supportsOpacity: opacity)
+        .onDisappear { task?.cancel(); flush() }
+    }
+    private func flush() { if let p = pending { pending = nil; set(transform(p)) } }
 }
 
 // MARK: inspector
@@ -238,10 +257,12 @@ struct InspectorView: View {
             PickerRow(model: model, title: "Transition speed", path: "zoom_settings.speed_preset", options: speedPresets)
             PickerRow(model: model, title: "Screen animation", path: "zoom_settings.animation_style",
                       options: [("Custom", "custom"), ("Focused (settles fast)", "focused"), ("Smooth (fluid)", "smooth")])
+            ToggleRow(model: model, title: "Start animation early", path: "zoom_settings.start_early")
+            NumberRow(model: model, title: "Default zoom level", path: "zoom_settings.default_scale", range: 1...4, unit: "×", format: "%.1f", defaultValue: 2)
             Button("Regenerate automatic zooms") { model.regenerateAutoZooms() }
         }
         Section("Motion blur") {
-            NumberRow(model: model, title: "Motion blur", path: "canvas.motion_blur", range: 0...1, defaultValue: 0)
+            NumberRow(model: model, title: "Motion blur", path: "canvas.motion_blur", range: 0...1, defaultValue: model.factoryMotionBlur)
             Text("One strength for zoom, screen movement and cursor.").font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -316,6 +337,10 @@ struct InspectorView: View {
             Picker("Type", selection: Binding(get: { z.mode }, set: { model.setZoomMode(id: z.id, $0) })) {
                 Text("Auto").tag(TimelineZoom.Mode.auto); Text("Manual").tag(TimelineZoom.Mode.manual)
             }.pickerStyle(.segmented)
+            Picker("Style", selection: Binding(get: { z.lens != nil }, set: { model.setZoomLens(id: z.id, $0 ? ZoomLensParams() : nil) })) {
+                Text("Classic").tag(false); Text("Glass loupe").tag(true)
+            }.pickerStyle(.segmented)
+            if let l = z.lens { ZoomLensRows(model: model, zoomID: z.id, lens: l) }
             ZoomScaleRow(model: model, zoom: z)
             LabeledContent("Focus") { Text(String(format: "%.0f%%, %.0f%%", z.focusX * 100, z.focusY * 100)).monospacedDigit() }
             Text("Click in the preview to set the focus point.").font(.caption).foregroundStyle(.secondary)
@@ -340,6 +365,10 @@ struct InspectorView: View {
                 if !clipSpeedOptions.contains(c.speed) { Text(speedText(c.speed)).tag(c.speed) }
             }
             Button("Apply this speed to all clips") { model.applySpeedToAll(c.speed) }.disabled(model.clips.count < 2)
+            if model.hasMic { ClipVolumeRow(model: model, title: "Microphone volume", system: false, clip: c) }
+            ClipVolumeRow(model: model, title: "System audio volume", system: true, clip: c)
+            Toggle("Hide the cursor in this part", isOn: Binding(get: { c.hideCursor }, set: { model.setClipCursor(hide: $0) }))
+            Toggle("Smooth cursor movement off", isOn: Binding(get: { c.disableSmoothing }, set: { model.setClipCursor(smoothingOff: $0) }))
             LabeledContent("Length") { Text(formatTimecode(c.timelineDurationNs)).monospacedDigit() }
             Button("Delete clip", role: .destructive) { model.deleteSelection() }
         }
@@ -348,7 +377,11 @@ struct InspectorView: View {
     @ViewBuilder private var cursor: some View {
         Section("Cursor") {
             ToggleRow(model: model, title: "Show cursor", path: "cursor.visible", defaultValue: true)
-            NumberRow(model: model, title: "Size", path: "cursor.size", range: 0.5...4, unit: "×")
+            if model.usesCursorPoints {
+                NumberRow(model: model, title: "Size", path: "cursor.size_points", range: 16...128, unit: "px", format: "%.0f", defaultValue: 48)
+            } else {
+                NumberRow(model: model, title: "Size", path: "cursor.size", range: 0.5...4, unit: "×")
+            }
             NumberRow(model: model, title: "Smoothing", path: "cursor.smoothing", range: 0...1)
             PickerRow(model: model, title: "Movement speed", path: "cursor.speed_preset", options: speedPresets)
             ToggleRow(model: model, title: "Hide when idle", path: "cursor.hide_when_idle")
@@ -356,8 +389,16 @@ struct InspectorView: View {
                 DurationRow(model: model, title: "Idle after", path: "cursor.idle_timeout_ns", default: 2_000_000_000, range: 0.5...5)
             }
             ToggleRow(model: model, title: "Always use the default arrow", path: "cursor.always_default")
-            ToggleRow(model: model, title: "Tilt while moving", path: "cursor.rotate_on_move")
+            PickerRow(model: model, title: "Rotation", path: "cursor.rotation_mode", options: [("Fixed angle", "static"), ("Follow movement", "tilt")])
+            if model.string("cursor.rotation_mode", default: "static") == "tilt" {
+                NumberRow(model: model, title: "Tilt amount", path: "cursor.tilt_amount", range: 0...2, defaultValue: 1)
+            } else {
+                NumberRow(model: model, title: "Angle", path: "cursor.rotation_degrees", range: -180...180, unit: "°", format: "%.0f", defaultValue: 0)
+            }
             ToggleRow(model: model, title: "Remove tiny shakes", path: "cursor.remove_shakes")
+            if model.bool("cursor.remove_shakes") {
+                NumberRow(model: model, title: "Shake threshold", path: "cursor.shake_threshold", range: 100...2000, unit: "pt", format: "%.2f", scale: 0.001, defaultValue: 500)
+            }
             ToggleRow(model: model, title: "Reduce cursor-type flicker", path: "cursor.optimize_types")
             HoldCursorRow(model: model)
             PickerRow(model: model, title: "Click effect", path: "cursor.click_effect",
@@ -368,7 +409,8 @@ struct InspectorView: View {
             }
             PickerRow(model: model, title: "Cursor style", path: "cursor.style",
                       options: [("Recorded", "recorded"), ("Pointer", "pointer"), ("Touch", "touch"), ("Arrow", "arrow")])
-            NullableChoiceRow(model: model, title: "Cursor set", path: "cursor.set_id", automatic: "Recorded", options: cursorSets)
+            CursorSetCarousel(model: model)
+            CursorVariantPicker(model: model)
             NullableChoiceRow(model: model, title: "Cursor shape", path: "cursor.shape", automatic: "Automatic", options: cursorShapes)
             PickerRow(model: model, title: "Cursor size", path: "cursor.logical_size", options: cursorSizes)
             NumberRow(model: model, title: "Motion blur", path: "cursor.motion_blur", range: 0...1)
@@ -385,21 +427,13 @@ struct InspectorView: View {
     }
 
     @ViewBuilder private var cameraLayout: some View {
-        Section("Camera") {
-            ToggleRow(model: model, title: "Show camera", path: "camera.visible", defaultValue: true)
-            NumberRow(model: model, title: "Size", path: "camera.size", range: 0.1...0.75, unit: "%", format: "%.0f", scale: 100, defaultValue: 0.22)
-            Toggle("Make smaller during zoom", isOn: Binding(get: { model.number("camera.zoom_scale", default: 1) < 0.999 },
-                                                              set: { model.set("camera.zoom_scale", number: $0 ? 0.6 : 1) }))
-            if model.number("camera.zoom_scale", default: 1) < 0.999 {
-                NumberRow(model: model, title: "Size while zoomed", path: "camera.zoom_scale", range: 0.25...0.8, unit: "%", format: "%.0f", scale: 100, defaultValue: 0.6)
-            }
-            CameraPositionRow(model: model)
-        }
+        CameraLayoutSettings(model: model)
         Section("Layout over time") {
             if case .layout(let id) = model.selection, let l = model.layouts.first(where: { $0.id == id }) {
                 Picker("Layout", selection: Binding(get: { l.mode }, set: { model.setLayoutMode(id: l.id, $0) })) {
                     ForEach(layoutModes, id: \.value) { Text($0.label).tag($0.value) }
                 }
+                if ["overlay", "cutout", "split"].contains(l.mode) { LayoutOwnSettings(model: model, layout: l) }
                 LabeledContent("Time") { Text("\(formatTimecode(l.startNs)) – \(formatTimecode(l.endNs))").monospacedDigit() }
                 Button("Remove layout", role: .destructive) { model.deleteSelection() }
             }
@@ -408,18 +442,7 @@ struct InspectorView: View {
         }
     }
 
-    @ViewBuilder private var cameraStyle: some View {
-        Section("Camera style") {
-            PickerRow(model: model, title: "Shape", path: "camera.shape",
-                      options: [("Rounded rectangle", "rounded_rect"), ("Circle", "circle"), ("Squircle", "squircle")])
-            NumberRow(model: model, title: "Corner radius", path: "camera.radius", range: 0...64, unit: "pt", format: "%.0f", defaultValue: 24)
-            NumberRow(model: model, title: "Opacity", path: "camera.opacity", range: 0...1, defaultValue: 1)
-            ToggleRow(model: model, title: "Mirror", path: "camera.mirrored", defaultValue: true)
-            NumberRow(model: model, title: "Shadow", path: "camera.shadow_radius", range: 0...60, unit: "pt", format: "%.0f", defaultValue: 0)
-            ToggleRow(model: model, title: "Remove background", path: "camera.background_removal")
-            ToggleRow(model: model, title: "Frame face", path: "camera.face_framing")
-        }
-    }
+    @ViewBuilder private var cameraStyle: some View { CameraStylePanel(model: model) }
 
     @ViewBuilder private var audio: some View {
         Section("Automatic edits") {
@@ -476,6 +499,7 @@ struct InspectorView: View {
             if model.hasMic {
                 ToggleRow(model: model, title: "Mute", path: "audio.mic_muted")
                 NumberRow(model: model, title: "Volume", path: "audio.mic_gain_db", range: -48...12, unit: "dB", format: "%.0f")
+                ToggleRow(model: model, title: "Keep stereo microphone", path: "audio.stereo_mic")
                 VoiceCleanupSection(model: model)
             } else { Text("This recording has no microphone track.").foregroundStyle(.secondary) }
         }
@@ -531,25 +555,27 @@ struct CameraPositionRow: View {
 
 struct CropSection: View {
     @ObservedObject var model: EditorModel
+    var path = "canvas.crop"
+    var title = "Crop recording"
     @State private var l = 0.0
     @State private var t = 0.0
     @State private var r = 0.0
     @State private var b = 0.0
     @State private var editing = false
     var body: some View {
-        Section("Crop recording") {
+        Section(title) {
             row("Left", $l); row("Top", $t); row("Right", $r); row("Bottom", $b)
-            Button("Reset crop") { l = 0; t = 0; r = 0; b = 0; model.setCrop(left: 0, top: 0, right: 0, bottom: 0) }
+            Button("Reset crop") { l = 0; t = 0; r = 0; b = 0; model.setCrop(path: path, left: 0, top: 0, right: 0, bottom: 0) }
                 .disabled(l + t + r + b == 0)
         }
         .onAppear(perform: load)
         .onChange(of: model.revision) { _, _ in if !editing { load() } }
     }
-    private func load() { let c = model.cropInsets; l = c.left; t = c.top; r = c.right; b = c.bottom }
+    private func load() { let c = model.cropInsets(path: path); l = c.left; t = c.top; r = c.right; b = c.bottom }
     private func row(_ title: String, _ v: Binding<Double>) -> some View {
         LabeledContent(title) {
             HStack {
-                Slider(value: v, in: 0...0.9) { e in editing = e; if !e { model.setCrop(left: l, top: t, right: r, bottom: b) } }
+                Slider(value: v, in: 0...0.9) { e in editing = e; if !e { model.setCrop(path: path, left: l, top: t, right: r, bottom: b) } }
                     .accessibilityLabel("Crop \(title.lowercased())").accessibilityValue("\(Int(v.wrappedValue * 100)) percent")
                 Text("\(Int(v.wrappedValue * 100))%").monospacedDigit().frame(width: 40, alignment: .trailing)
             }
@@ -600,11 +626,8 @@ struct HighlightControls: View {
         Button("Remove region", role: .destructive) { model.deleteSelection() }
     }
     private func regionColor(_ title: String, get: @escaping () -> [Double], set: @escaping ([Double]) -> Void) -> some View {
-        ColorPicker(title, selection: Binding(
-            get: { let c = get(); return Color(.sRGB, red: c[0], green: c[1], blue: c[2], opacity: 1) },
-            set: { let n = NSColor($0).usingColorSpace(.sRGB) ?? .black
-                   let alpha = get()[3]; set([Double(n.redComponent), Double(n.greenComponent), Double(n.blueComponent), alpha == 0 ? 0.3 : alpha]) }),
-                    supportsOpacity: false)
+        RestingColorPicker(title: title, opacity: false, get: get, set: set,
+                           transform: { c in var c = c; if c[3] == 0 { c[3] = 0.3 }; return c })
     }
 }
 
@@ -670,11 +693,7 @@ struct TextColor: View {
     let get: () -> [Double]
     let set: ([Double]) -> Void
     var body: some View {
-        ColorPicker(title, selection: Binding(
-            get: { let c = get(); return Color(.sRGB, red: c[0], green: c[1], blue: c[2], opacity: c[3]) },
-            set: { let n = NSColor($0).usingColorSpace(.sRGB) ?? .black
-                   set([Double(n.redComponent), Double(n.greenComponent), Double(n.blueComponent), Double(n.alphaComponent)]) }),
-                    supportsOpacity: true)
+        RestingColorPicker(title: title, opacity: true, get: get, set: set)
     }
 }
 
@@ -686,8 +705,10 @@ struct CaptionSection: View {
             switch model.captionState {
             case .working: HStack { ProgressView().controlSize(.small); Text("Transcribing on this Mac…") }
             case .failed(let m): Text(m).foregroundStyle(.red); Button("Dismiss") { model.captionState = .idle }
-            case .idle: Button(captions.isEmpty ? "Generate captions from speech" : "Regenerate captions") { model.generateCaptions() }
+            case .idle:
+                if captions.isEmpty { Button("Generate captions from speech") { model.generateCaptions() } } else { RegenerateButton(model: model) }
             }
+            if captions.isEmpty || model.captionState != .idle { TranscriptionOptionControls(model: model) }
             CaptionStyleControls(model: model)
             if case .text(.caption, let id) = model.selection, let t = captions.first(where: { $0.id == id }) { TextControls(model: model, item: t) }
             Button("Add caption at playhead") { model.addText(.caption) }
@@ -815,6 +836,8 @@ struct VoiceCleanupSection: View {
     var body: some View {
         ToggleRow(model: model, title: "Clean up voice", path: "audio.speech_enhancement")
         if model.bool("audio.speech_enhancement") {
+            PickerRow(model: model, title: "Voice preset", path: "audio.mic_preset",
+                      options: [("Voice", "voice"), ("Noise reduction", "noise_reduction"), ("Podcast", "podcast")])
             NumberRow(model: model, title: "Noise reduction", path: p + "noise_reduction_db", range: 0...60, unit: "dB", format: "%.0f")
             NumberRow(model: model, title: "Noise gate", path: p + "noise_threshold_db", range: -70 ... -15, unit: "dB", format: "%.0f")
             NumberRow(model: model, title: "Low cut", path: p + "high_pass_hz", range: 20...300, unit: "Hz", format: "%.0f")
@@ -844,12 +867,51 @@ struct NullableChoiceRow: View {
     }
 }
 
-/// Mirrors core's `cursor_library` query (a test keeps these lists in step with the real core).
-let cursorSets: [(label: String, value: String)] = [
-    ("Classic", "classic"), ("Paper", "paper"), ("Soft slate", "soft-slate"), ("Soft cloud", "soft-cloud"), ("Lagoon", "lagoon"), ("Coral", "coral"),
-    ("Sage", "sage"), ("Violet", "violet"), ("Gold", "gold"), ("Precision dark", "precision-dark"), ("Precision light", "precision-light"), ("Signal", "signal")]
+/// Cursor shapes and sizes mirror core's `cursor_library` query (a test keeps them in step); sets come from render's catalog.
 let cursorShapes: [(label: String, value: String)] = [
     ("Arrow", "arrow"), ("Pointing hand", "pointing_hand"), ("Touch", "touch"), ("Text", "text"), ("Resize horizontal", "resize_horizontal"),
     ("Resize vertical", "resize_vertical"), ("Resize diagonal ↘", "resize_diagonal_nwse"), ("Resize diagonal ↗", "resize_diagonal_nesw"),
     ("Open hand", "open_hand"), ("Closed hand", "closed_hand")]
 let cursorSizes: [(label: String, value: String)] = [("Small", "small"), ("Regular", "regular"), ("Large", "large"), ("Extra large", "extra_large")]
+
+struct ClipVolumeRow: View {
+    @ObservedObject var model: EditorModel
+    let title: String
+    let system: Bool
+    let clip: TimelineClip
+    @State private var value = 100.0
+    @State private var editing = false
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                Slider(value: $value, in: 0...100, step: 5) { e in editing = e; if !e { model.setVolume(percent: Int(value), system: system) } }
+                    .accessibilityLabel(title).accessibilityValue("\(Int(value)) percent")
+                Text(value == 0 ? "Muted" : "\(Int(value))%").monospacedDigit().frame(width: 52, alignment: .trailing)
+            }
+        }
+        .onAppear { value = (system ? clip.systemGain : clip.micGain) * 100 }
+        .onChange(of: clip.systemGain) { _, v in if !editing && system { value = v * 100 } }
+        .onChange(of: clip.micGain) { _, v in if !editing && !system { value = v * 100 } }
+        .onChange(of: clip.id) { _, _ in value = (system ? clip.systemGain : clip.micGain) * 100 }
+    }
+}
+
+/// Glass loupe parameters: size of the lens, edge bevel and colour fringing.
+struct ZoomLensRows: View {
+    @ObservedObject var model: EditorModel
+    let zoomID: String
+    let lens: ZoomLensParams
+    @State private var drag: ZoomLensParams?          // local value while a slider is held; committed once on release
+    private func row(_ title: String, _ range: ClosedRange<Double>, _ get: @escaping (ZoomLensParams) -> Double, _ set: @escaping (inout ZoomLensParams, Double) -> Void) -> some View {
+        LabeledContent(title) {
+            Slider(value: Binding(get: { get(drag ?? lens) }, set: { v in var l = drag ?? lens; set(&l, v); drag = l }), in: range) { editing in
+                if !editing, let l = drag { drag = nil; model.setZoomLens(id: zoomID, l) }
+            }.accessibilityLabel(title)
+        }
+    }
+    var body: some View {
+        row("Lens size", ZoomLensParams.radiusRange, { $0.radius }) { $0.radius = $1 }
+        row("Bevel", 0...1, { $0.bevel }) { $0.bevel = $1 }
+        row("Color fringing", 0...1, { $0.chromaticAberration }) { $0.chromaticAberration = $1 }
+    }
+}

@@ -28,8 +28,8 @@ struct WindowRow: Equatable {
 
 enum WindowHit {
     /// Topmost recordable window under `point`. `rows` must be ordered front to back (as CGWindowList returns them).
-    static func pick(from rows: [WindowRow], at point: CGPoint, excludingPID: Int32) -> WindowRow? {
-        rows.first { $0.layer == 0 && $0.pid != excludingPID && $0.bounds.width >= 80 && $0.bounds.height >= 60 && $0.bounds.contains(point) }
+    static func pick(from rows: [WindowRow], at point: CGPoint, excludingPID: Int32, ignoring: Set<UInt32> = []) -> WindowRow? {
+        rows.first { $0.layer == 0 && $0.pid != excludingPID && !ignoring.contains($0.id) && $0.bounds.width >= 80 && $0.bounds.height >= 60 && $0.bounds.contains(point) }
     }
 
     static func onScreenRows() -> [WindowRow] {
@@ -54,6 +54,14 @@ enum WindowAX {
         var ratio: CGFloat {
             switch self { case .wide: 16.0 / 9; case .standard: 4.0 / 3; case .tall: 9.0 / 16; case .wide1610: 16.0 / 10; case .square: 1 }
         }
+    }
+
+    /// "1280x720", "1280 × 720" or "1280,720" → a size within 150…8192 per side; nil when it isn't two numbers.
+    static func parseSize(_ text: String) -> CGSize? {
+        let parts = text.lowercased().replacingOccurrences(of: "×", with: "x").replacingOccurrences(of: ",", with: "x")
+            .split(separator: "x").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2, let w = Double(parts[0]), let h = Double(parts[1]), w >= 150, h >= 150, w <= 8192, h <= 8192 else { return nil }
+        return CGSize(width: w.rounded(), height: h.rounded())
     }
 
     /// New size for a window of `size` that has the preset's aspect ratio, keeping its width where it fits
@@ -126,7 +134,7 @@ struct SourceCard: View {
                 Menu {
                     Picker("Frame rate", selection: $settings.maxFPS) { Text("60 fps").tag(60); Text("30 fps").tag(30) }
                     Picker("Countdown", selection: $settings.countdown) { Text("No countdown").tag(0); Text("3 seconds").tag(3); Text("5 seconds").tag(5); Text("10 seconds").tag(10) }
-                    Toggle("Record system audio", isOn: $settings.systemAudio)
+                    Picker("System audio", selection: $settings.systemAudioChoice) { ForEach(SystemAudioChoice.allCases) { Text($0.title).tag($0) } }
                 } label: {
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
                         .frame(width: 30, height: 34)
@@ -151,6 +159,8 @@ struct SourceCard: View {
     @Published var activeDisplayID: UInt32 = 0
     @Published var hover: WindowRow?
     @Published var notice: String?
+    /// Windows the user chose to ignore for this overlay session (they are skipped when pointing).
+    @Published var ignored: Set<UInt32> = []
     var onAdjustAsArea: ((CGRect, UInt32) -> Void)?
     var onRecordDisplay: ((UInt32) -> Void)?
     init(kind: Kind) { self.kind = kind }
@@ -161,6 +171,31 @@ struct SourceCard: View {
             notice = AXIsProcessTrusted() ? "This window can't be resized." : "Allow Accessibility for Yapcam to resize windows."
         }
     }
+
+    func resize(_ w: WindowRow, toSize size: CGSize) {
+        if !WindowAX.resize(pid: w.pid, bounds: w.bounds, to: size) {
+            notice = AXIsProcessTrusted() ? "This window can't be resized." : "Allow Accessibility for Yapcam to resize windows."
+        }
+    }
+
+    func promptSize(_ w: WindowRow) {
+        // The overlay covers the display above modal-panel level: step it aside while the prompt is up.
+        guard let text = SourceOverlay.shared.loweredWhile({
+            Prompt.text(title: "Window size", message: "Width × height in points, for example 1280x720",
+                        initial: "\(Int(w.bounds.width))x\(Int(w.bounds.height))")
+        }) else { return }
+        guard let size = WindowAX.parseSize(text) else { notice = "Enter two numbers between 150 and 8192, like 1280x720."; return }
+        resize(w, toSize: size)
+    }
+
+    func saveSize(of w: WindowRow) {
+        let t = "\(Int(w.bounds.width))x\(Int(w.bounds.height))"
+        var list = AppSettings.shared.savedWindowSizes
+        list.removeAll { $0 == t }; list.insert(t, at: 0)
+        AppSettings.shared.savedWindowSizes = Array(list.prefix(8))
+    }
+
+    func ignore(_ w: WindowRow) { ignored.insert(w.id); hover = nil }
 
     /// The window's rectangle becomes the area to record (then the area overlay opens to fine-tune it).
     func adjustAsArea(_ w: WindowRow, screenFrame: CGRect, primaryMaxY: CGFloat) {
@@ -206,7 +241,14 @@ extension WindowOverlayRoot {
                 ForEach(WindowAX.Preset.allCases) { p in
                     Button(p.rawValue) { model.resize(w, to: p, in: screenFrame.size) }
                 }
+                Divider()
+                Button("Set size…") { model.promptSize(w) }
+                Button("Save current size") { model.saveSize(of: w) }
+                ForEach(AppSettings.shared.savedWindowSizes, id: \.self) { t in
+                    Button(t) { if let size = WindowAX.parseSize(t) { model.resize(w, toSize: size) } }
+                }
             }
+            Button("Ignore this window") { model.ignore(w) }
             Button("Bring to front") { WindowAX.raise(pid: w.pid, bounds: w.bounds) }
             Button("Adjust as area") { model.adjustAsArea(w, screenFrame: screenFrame, primaryMaxY: primaryMaxY) }
             Button("Record entire display") { model.recordDisplay(containing: w) }
@@ -265,6 +307,7 @@ struct WindowOverlayRoot: View {
 
 private final class OverlayWindow: NSWindow {
     var onEscape: (() -> Void)?
+    var onReturn: (() -> Void)?
     init(screen: NSScreen) {
         super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         isOpaque = false; backgroundColor = .clear; hasShadow = false
@@ -274,7 +317,13 @@ private final class OverlayWindow: NSWindow {
         setFrame(screen.frame, display: false)
     }
     override var canBecomeKey: Bool { true }
-    override func keyDown(with event: NSEvent) { if event.keyCode == 53 { onEscape?() } else { super.keyDown(with: event) } }
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 53: if !event.isARepeat { onEscape?() }
+        case 36, 76: if !event.isARepeat { onReturn?() }          // Return starts, like the Start recording button
+        default: super.keyDown(with: event)
+        }
+    }
     override func cancelOperation(_ sender: Any?) { onEscape?() }
 }
 
@@ -285,16 +334,18 @@ private final class OverlayWindow: NSWindow {
     private var windows: [OverlayWindow] = []
     private var model: SourceOverlayModel?
     private var timer: Timer?
+    private var keyMonitor: Any?
+    private var screenObserver: Any?
     var isActive: Bool { !windows.isEmpty }
     private var primaryMaxY: CGFloat { NSScreen.screens.first?.frame.maxY ?? 0 }
 
     func show(_ kind: SourceOverlayModel.Kind) {
-        hide()
-        AreaSelector.shared.cancelForTesting()
+        hide(restoreFocus: false)
+        AreaSelector.shared.end(nil, restoreFocus: false)
         let m = SourceOverlayModel(kind: kind)
         m.onAdjustAsArea = { [weak self] rect, displayID in
             AppSettings.shared.areaDisplayID = displayID; AppSettings.shared.areaRect = rect
-            self?.hide(); AreaPicker.begin()
+            self?.hide(restoreFocus: false); AreaPicker.begin(onDisplay: displayID)
         }
         m.onRecordDisplay = { [weak self] id in self?.startDisplay(id) }
         model = m
@@ -303,6 +354,7 @@ private final class OverlayWindow: NSWindow {
             guard let id = screen.displayID, let info = Displays.info(for: id) else { continue }
             let w = OverlayWindow(screen: screen)
             w.onEscape = { [weak self] in self?.hide() }
+            w.onReturn = { [weak self] in self?.startForTesting() }
             let root: AnyView
             switch kind {
             case .display:
@@ -315,13 +367,21 @@ private final class OverlayWindow: NSWindow {
             windows.append(w)
             w.orderFrontRegardless()
         }
-        NSApp.activate()
-        windows.first(where: { $0.frame.contains(NSEvent.mouseLocation) })?.makeKeyAndOrderFront(nil) ?? windows.first?.makeKeyAndOrderFront(nil)
+        let key = windows.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? windows.first
+        OverlayKeys.takeKeyboard(key)
+        keyMonitor = OverlayKeys.install(window: key, start: { [weak self] in self?.startForTesting() }, cancel: { [weak self] in self?.hide() })
+        // Display plugged/unplugged or rearranged: the windows would be on stale frames, so start over.
+        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hide() }
+        }
         track()
         timer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.track() } }
     }
 
-    func hide() {
+    func hide(restoreFocus: Bool = true) {
+        OverlayKeys.remove(keyMonitor); keyMonitor = nil
+        if let o = screenObserver { NotificationCenter.default.removeObserver(o); screenObserver = nil }
+        if restoreFocus && !windows.isEmpty { OverlayFocus.restore() }
         timer?.invalidate(); timer = nil
         for w in windows { RecordingController.shared.engine.unregisterExcluded(w); w.orderOut(nil) }
         windows = []
@@ -335,7 +395,7 @@ private final class OverlayWindow: NSWindow {
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(p) }), let id = screen.displayID, m.activeDisplayID != id { m.activeDisplayID = id }
         if m.kind == .window {
             let cg = OverlayGeometry.cgPoint(fromAppKit: p, primaryMaxY: primaryMaxY)
-            let hit = WindowHit.pick(from: WindowHit.onScreenRows(), at: cg, excludingPID: ProcessInfo.processInfo.processIdentifier)
+            let hit = WindowHit.pick(from: WindowHit.onScreenRows(), at: cg, excludingPID: ProcessInfo.processInfo.processIdentifier, ignoring: m.ignored)
             if hit != m.hover { m.hover = hit }
         }
     }
@@ -364,6 +424,17 @@ private final class OverlayWindow: NSWindow {
         case .window: if let w = windowRow ?? m.hover { startWindow(w.id) }
         }
     }
+
+    /// Runs `body` (a modal prompt) with the overlay windows below it and not catching clicks.
+    func loweredWhile<T>(_ body: () -> T) -> T {
+        let saved = windows.map { ($0, $0.level) }
+        for w in windows { w.level = .normal; w.ignoresMouseEvents = true }
+        defer { for (w, l) in saved { w.level = l; w.ignoresMouseEvents = false } }
+        return body()
+    }
+
+    /// Start with the current choice (Return, or the Start/Stop shortcut while the overlay is up).
+    func commit() { startForTesting() }
 
     func setHoverForTesting(_ row: WindowRow?) { model?.hover = row }
     var windowCountForTesting: Int { windows.count }

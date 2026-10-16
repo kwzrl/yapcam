@@ -31,9 +31,13 @@ private struct SelectableRow<Content: View>: View {
 
 /// Starts the area overlay right away (Area button); the chosen rectangle is saved in settings.
 @MainActor enum AreaPicker {
-    static func begin() {
-        SourceOverlay.shared.hide()
+    /// `onDisplay`: a given display (adjusting a window as area). Otherwise the display under the pointer,
+    /// like the display overlay, so every display can be recorded as an area.
+    static func begin(onDisplay: UInt32? = nil) {
+        SourceOverlay.shared.hide(restoreFocus: false)
         let settings = AppSettings.shared
+        if let onDisplay { settings.areaDisplayID = onDisplay }
+        else if let id = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })?.displayID { settings.areaDisplayID = id }
         if Displays.info(for: settings.areaDisplayID) == nil { settings.areaDisplayID = Displays.resolve(0)?.id ?? 0 }
         guard let screen = Displays.screen(for: settings.areaDisplayID) ?? NSScreen.main else { return }
         let keep = settings.areaDisplayID == screen.displayID ? settings.areaRect : nil
@@ -53,12 +57,12 @@ struct SystemAudioPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             PopoverHeader(title: "System audio")
-            Toggle("Record system audio", isOn: $settings.systemAudio)
+            SystemAudioPicker()
             Text("Sound played by apps and the system, without Yapcam's own sounds. Saved as its own track so you can mix it in the editor.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
-        .frame(width: 260)
+        .frame(width: 280)
     }
 }
 
@@ -137,6 +141,8 @@ struct CameraPopover: View {
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.8)))
                 }
             }
+            Divider()
+            CameraResolutionRow()
         }
         .padding(14).frame(width: 280)
         .onAppear { devices.reload(); devices.startPreview(deviceID: settings.cameraID) }

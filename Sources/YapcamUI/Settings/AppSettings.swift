@@ -1,4 +1,5 @@
 import AppKit
+import YapcamCapture
 import Carbon.HIToolbox
 import SwiftUI
 
@@ -93,8 +94,20 @@ struct KeyCombo: Codable, Equatable, Hashable {
     @Published var lastCameraID: String? { didSet { d.set(lastCameraID, forKey: "lastCameraID") } }
     @Published var lastMicrophoneID: String? { didSet { d.set(lastMicrophoneID, forKey: "lastMicrophoneID") } }
     @Published var systemAudio: Bool { didSet { d.set(systemAudio, forKey: "systemAudio") } }
+    /// With `systemAudio` on: record only the apps in `systemAudioApps` (bundle ids) instead of all apps.
+    @Published var systemAudioSelectedOnly: Bool { didSet { d.set(systemAudioSelectedOnly, forKey: "systemAudioSelectedOnly") } }
+    @Published var systemAudioApps: [String] { didSet { d.set(systemAudioApps, forKey: "systemAudioApps") } }
+    @Published var areaCustomRatioW: CGFloat { didSet { d.set(Double(areaCustomRatioW), forKey: "areaCustomRatioW") } }
+    @Published var areaCustomRatioH: CGFloat { didSet { d.set(Double(areaCustomRatioH), forKey: "areaCustomRatioH") } }
+    /// New projects start from the look of the most recent one instead of the default preset.
+    @Published var reuseLastProjectSettings: Bool { didSet { d.set(reuseLastProjectSettings, forKey: "reuseLastProjectSettings") } }
+    /// Folder for look presets; nil = the standard folder.
+    @Published var presetsDirectory: URL? { didSet { d.set(presetsDirectory?.path, forKey: "presetsDirectory") } }
+    /// Experimental: exports (quick export) omit exact duplicate frames (variable frame rate).
+    @Published var experimentalVariableFrameRate: Bool { didSet { d.set(experimentalVariableFrameRate, forKey: "experimentalVariableFrameRate") } }
     @Published var microphoneID: String? { didSet { d.set(microphoneID, forKey: "microphoneID") } }
     @Published var cameraID: String? { didSet { d.set(cameraID, forKey: "cameraID") } }
+    @Published var cameraMaxResolution: CameraMaxResolution { didSet { d.set(cameraMaxResolution.rawValue, forKey: "cameraMaxResolution") } }
     @Published var countdown: Int { didSet { d.set(countdown, forKey: "countdown") } }
     @Published var recordKeystrokes: Bool { didSet { d.set(recordKeystrokes, forKey: "recordKeystrokes") } }
     @Published var maxFPS: Int { didSet { d.set(maxFPS, forKey: "maxFPS") } }
@@ -108,6 +121,7 @@ struct KeyCombo: Codable, Equatable, Hashable {
     @Published var shortcuts: [String: KeyCombo] { didSet { d.set(try? JSONEncoder().encode(shortcuts), forKey: "shortcuts.v2") } }
     @Published var highlightRecordedArea: Bool { didSet { d.set(highlightRecordedArea, forKey: "highlightRecordedArea") } }
     @Published var removedRecents: Set<String> { didSet { d.set(Array(removedRecents), forKey: "removedRecents") } }
+    @Published var savedWindowSizes: [String] { didSet { d.set(savedWindowSizes, forKey: "savedWindowSizes") } }
     @Published var showRecordingWidget: Bool { didSet { d.set(showRecordingWidget, forKey: "showRecordingWidget") } }
     @Published var createAutoZooms: Bool { didSet { d.set(createAutoZooms, forKey: "createAutoZooms") } }
     @Published var afterRecording: AfterRecording { didSet { d.set(afterRecording.rawValue, forKey: "afterRecording") } }
@@ -140,8 +154,16 @@ struct KeyCombo: Codable, Equatable, Hashable {
         lastCameraID = d.string(forKey: "lastCameraID")
         lastMicrophoneID = d.string(forKey: "lastMicrophoneID")
         systemAudio = d.object(forKey: "systemAudio") as? Bool ?? true
+        systemAudioSelectedOnly = d.object(forKey: "systemAudioSelectedOnly") as? Bool ?? false
+        systemAudioApps = d.stringArray(forKey: "systemAudioApps") ?? []
+        areaCustomRatioW = CGFloat(d.object(forKey: "areaCustomRatioW") as? Double ?? 16)
+        areaCustomRatioH = CGFloat(d.object(forKey: "areaCustomRatioH") as? Double ?? 10)
+        reuseLastProjectSettings = d.object(forKey: "reuseLastProjectSettings") as? Bool ?? false
+        presetsDirectory = d.string(forKey: "presetsDirectory").map { URL(filePath: $0, directoryHint: .isDirectory) }
+        experimentalVariableFrameRate = d.object(forKey: "experimentalVariableFrameRate") as? Bool ?? false
         microphoneID = d.string(forKey: "microphoneID")
         cameraID = d.string(forKey: "cameraID")
+        cameraMaxResolution = CameraMaxResolution(rawValue: d.integer(forKey: "cameraMaxResolution")) ?? .hd1080
         let cd = d.object(forKey: "countdown") as? Int ?? 0
         countdown = [0, 3, 5, 10].contains(cd) ? cd : 0
         recordKeystrokes = d.object(forKey: "recordKeystrokes") as? Bool ?? false
@@ -155,6 +177,7 @@ struct KeyCombo: Codable, Equatable, Hashable {
         shortcuts = (store.data(forKey: "shortcuts.v2").flatMap { try? JSONDecoder().decode([String: KeyCombo].self, from: $0) }) ?? [:]
         highlightRecordedArea = store.object(forKey: "highlightRecordedArea") as? Bool ?? true
         removedRecents = Set(store.stringArray(forKey: "removedRecents") ?? [])
+        savedWindowSizes = store.stringArray(forKey: "savedWindowSizes") ?? []
         showRecordingWidget = store.object(forKey: "showRecordingWidget") as? Bool ?? true
         createAutoZooms = store.object(forKey: "createAutoZooms") as? Bool ?? true
         afterRecording = AfterRecording(rawValue: store.string(forKey: "afterRecording") ?? "") ?? .createProject

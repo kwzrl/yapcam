@@ -1,4 +1,5 @@
 import AppKit
+import Speech
 import Combine
 import YapcamCapture
 import YapcamEditor
@@ -20,6 +21,7 @@ import YapcamEditor
     private var recordingObserver: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.global(qos: .utility).async { QuickExport.pruneCache() }
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--probe-record") {
             let seconds = args.indices.contains(i + 1) ? Double(args[i + 1]) ?? 5 : 5
@@ -43,7 +45,20 @@ import YapcamEditor
             if let i = args.firstIndex(of: flag) {
                 let seconds = args.indices.contains(i + 1) ? Double(args[i + 1]) ?? 5 : 5
                 let source = EditorSelfTests.argument(after: "--source", in: args)
-                Task { await SelfTests.runUIRecord(seconds: seconds, driveInput: drive, source: source); NSApp.terminate(nil) }
+                var options = SelfTestOptions()
+                options.afterRecording = EditorSelfTests.argument(after: "--after-recording", in: args)
+                options.saveTo = EditorSelfTests.argument(after: "--save-to", in: args)
+                options.autoConfirm = args.contains("--auto-confirm")
+                options.watchdog = EditorSelfTests.argument(after: "--watchdog", in: args).flatMap(Double.init)
+                if let text = EditorSelfTests.argument(after: "--hotkey-script", in: args) {
+                    var error: String?
+                    guard let steps = HotkeyStep.parse(text, error: &error) else {
+                        Probe.log("\(drive ? "drive-input" : "ui-record")-selftest failed bad --hotkey-script: \(error ?? "?")")
+                        NSApp.terminate(nil); return
+                    }
+                    options.hotkeyScript = steps
+                }
+                Task { await SelfTests.runUIRecord(seconds: seconds, driveInput: drive, source: source, options: options); NSApp.terminate(nil) }
                 return
             }
         }
@@ -70,6 +85,7 @@ import YapcamEditor
         ToolbarPanelController.shared.show()
         DesktopIcons.restoreIfNeeded()
         installTranscriber()
+        PresetsFolder.apply(AppSettings.shared.presetsDirectory)
         AreaOutline.shared.start()
         offerRecovery()
         if !settings.hasCompletedOnboarding || PermissionsModel.shared.state(.screen) != .granted {
@@ -117,18 +133,32 @@ import YapcamEditor
             }
             return .terminateLater
         }
+        // Stop pressed (or recording still starting) and then Quit: let the capture layer finish writing and the
+        // markers/notes be stored; give up after a few seconds so Quit can never hang.
+        let phase = RecordingController.shared.phase
+        if phase == .starting || phase == .finishing {
+            let replied = OnceFlag()
+            Task { @MainActor in
+                await RecordingController.shared.settle()
+                if replied.take() { NSApp.reply(toApplicationShouldTerminate: true) }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+                if replied.take() { NSApp.reply(toApplicationShouldTerminate: true) }
+            }
+            return .terminateLater
+        }
         return .terminateNow
     }
 
     /// Editor's "Generate captions from speech" runs capture's on-device transcription.
     func installTranscriber() {
         EditorWindows.transcriber = { package in
-            if TranscriptionService.authorizationState == .notDetermined {
-                try await TranscriptionService.requestAuthorization()
-            }
-            let transcript = try await TranscriptionService().transcribe(package: package)
-            return try JSONEncoder().encode(transcript)
+            try await TranscriptionWiring.transcribe(package: package, options: TranscriptionOptions(), using: TranscriptionWiring.live)
         }
+        EditorWindows.transcriberWithOptions = { package, options in
+            try await TranscriptionWiring.transcribe(package: package, options: options, using: TranscriptionWiring.live)
+        }
+        EditorWindows.languageProvider = { TranscriptionWiring.languages(from: Array(SFSpeechRecognizer.supportedLocales())) }
     }
 
     /// Interrupted recordings from a previous run: offer recovery instead of silently ignoring them.
@@ -244,6 +274,7 @@ import YapcamEditor
     @objc func editAddZoom() { EditorBridge.keyEditor()?.addZoomAtPlayhead() }
     @objc func editPalette() { EditorBridge.keyEditor()?.paletteVisible = true }
     @objc func showAbout() { AboutWindow.show() }
+    @objc func showThirdPartyNotices() { ThirdPartyNotices.open() }
     @objc func showStorageFolder() { NSWorkspace.shared.open(AppSettings.shared.storageDirectory) }
 }
 
@@ -269,4 +300,11 @@ extension AppDelegate: NSMenuItemValidation {
         default: return true
         }
     }
+}
+
+/// First caller wins; used to answer the terminate request exactly once.
+final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+    func take() -> Bool { lock.lock(); defer { lock.unlock() }; if taken { return false }; taken = true; return true }
 }

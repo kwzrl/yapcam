@@ -1,26 +1,46 @@
 import SwiftUI
 import AppKit
+import YapcamCore
 
 // Window chrome of the editor: top bar, controls above the preview, mini rail, transport row.
 
-/// File-based look presets, shared with the app's Presets menu (same folder and file format).
-@MainActor enum EditorPresets {
-    static var directory: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Yapcam/Presets", directoryHint: .isDirectory)
-    }
-    static func names() -> [String] {
-        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return urls.filter { $0.pathExtension == "yapcampreset" }.map { $0.deletingPathExtension().lastPathComponent }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
-    static func url(_ name: String) -> URL { directory.appending(path: "\(name).yapcampreset") }
-    static func clean(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-") }
+/// Per-task isolation for tests: each test runs with its own preset folder and defaults suite.
+/// (Task-locals carry Sendable values, so the defaults are given by suite name.)
+public enum PresetIsolation {
+    @TaskLocal public static var directory: URL?
+    @TaskLocal public static var defaultsSuiteName: String?
+}
 
-    static let defaultKey = "yapcam.defaultPreset"
-    /// The preset applied to every new project (nil = none).
+/// Where presets live, shared with the app's Presets menu. Resolution order: task-local override (tests), global override
+/// (app self-tests), then `EditorStorage` (env `YAPCAM_PRESETS_DIR`, isolated test/self-test processes, else the real folder).
+@MainActor public enum EditorPresets {
+    public nonisolated(unsafe) static var globalDirectory: URL?
+    public nonisolated(unsafe) static var globalDefaults: UserDefaults?
+
+    public nonisolated static var isRunningUnderTests: Bool { EditorStorage.isIsolatedProcess }
+
+    public static var directory: URL { PresetIsolation.directory ?? globalDirectory ?? EditorStorage.resolvedPresetsDirectory() }
+    static var defaults: UserDefaults {
+        if let n = PresetIsolation.defaultsSuiteName, let d = UserDefaults(suiteName: n) { return d }
+        return globalDefaults ?? EditorStorage.sharedDefaults
+    }
+    /// The store for the current isolation context (new models and documents pick this up).
+    public static var currentStore: PresetStore { PresetStore(directory: directory, defaults: defaults) }
+    /// Applies the preset marked "use as default for new projects" (if any) to a freshly created project. Whoever creates a
+    /// project (after-recording processing, quick export, import, the editor itself) calls this once, BEFORE adding automatic
+    /// zooms or saving, so every new project starts from the same look. Returns whether a preset was applied.
+    @discardableResult
+    public static func applyDefaultPreset(to project: Project, from store: PresetStore? = nil) -> Bool {
+        let store = store ?? currentStore
+        guard let name = store.defaultName, FileManager.default.fileExists(atPath: store.url(name).path) else { return false }
+        return (try? project.importPreset(from: store.url(name))) != nil
+    }
+    static func names() -> [String] { currentStore.names() }
+    static func url(_ name: String) -> URL { currentStore.url(name) }
+    static func clean(_ name: String) -> String { currentStore.clean(name) }
     static var defaultName: String? {
-        get { UserDefaults.standard.string(forKey: defaultKey) }
-        set { UserDefaults.standard.set(newValue, forKey: defaultKey) }
+        get { currentStore.defaultName }
+        set { currentStore.defaultName = newValue }
     }
 
     /// Asks for a name (AppKit alert with a text field). nil = cancelled.
@@ -37,11 +57,11 @@ import AppKit
 
 extension EditorModel {
     public func savePreset(named raw: String) {
-        let name = EditorPresets.clean(raw)
+        let name = presetStore.clean(raw)
         guard !name.isEmpty else { lastError = "The preset needs a name."; return }
         do {
-            try FileManager.default.createDirectory(at: EditorPresets.directory, withIntermediateDirectories: true)
-            try project.exportPreset(to: EditorPresets.url(name))
+            try FileManager.default.createDirectory(at: presetStore.directory, withIntermediateDirectories: true)
+            try project.exportPreset(to: presetStore.url(name))
         } catch { lastError = "Couldn't save the preset: \(error.localizedDescription)" }
     }
     /// True when the saved preset has exactly the settings of the project right now ("Matches project" badge).
@@ -50,27 +70,27 @@ extension EditorModel {
         defer { try? FileManager.default.removeItem(at: tmp) }
         guard (try? project.exportPreset(to: tmp)) != nil,
               let a = try? JSONSerialization.jsonObject(with: Data(contentsOf: tmp)) as? NSDictionary,
-              let b = try? JSONSerialization.jsonObject(with: Data(contentsOf: EditorPresets.url(name))) as? NSDictionary else { return false }
+              let b = try? JSONSerialization.jsonObject(with: Data(contentsOf: presetStore.url(name))) as? NSDictionary else { return false }
         return a.isEqual(b)
     }
     /// "Update to match the current project": overwrites the preset file atomically.
     public func updatePreset(named name: String) {
-        let tmp = EditorPresets.directory.appendingPathComponent(".update-\(UUID().uuidString)")
+        let tmp = presetStore.directory.appendingPathComponent(".update-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
-        do { try project.exportPreset(to: tmp); _ = try FileManager.default.replaceItemAt(EditorPresets.url(name), withItemAt: tmp) }
+        do { try project.exportPreset(to: tmp); _ = try FileManager.default.replaceItemAt(presetStore.url(name), withItemAt: tmp) }
         catch { lastError = "Couldn't update the preset: \(error.localizedDescription)" }
     }
     public func renamePreset(from old: String, to raw: String) {
-        let new = EditorPresets.clean(raw)
+        let new = presetStore.clean(raw)
         guard !new.isEmpty, new != old else { return }
-        guard !FileManager.default.fileExists(atPath: EditorPresets.url(new).path) else { lastError = "A preset named “\(new)” already exists."; return }
+        guard !FileManager.default.fileExists(atPath: presetStore.url(new).path) else { lastError = "A preset named “\(new)” already exists."; return }
         do {
-            try FileManager.default.moveItem(at: EditorPresets.url(old), to: EditorPresets.url(new))
-            if EditorPresets.defaultName == old { EditorPresets.defaultName = new }
+            try FileManager.default.moveItem(at: presetStore.url(old), to: presetStore.url(new))
+            if presetStore.defaultName == old { presetStore.defaultName = new }
         } catch { lastError = "Couldn't rename the preset: \(error.localizedDescription)" }
     }
     public func removePreset(named name: String) {
-        do { try FileManager.default.trashItem(at: EditorPresets.url(name), resultingItemURL: nil); if EditorPresets.defaultName == name { EditorPresets.defaultName = nil } }
+        do { try FileManager.default.trashItem(at: presetStore.url(name), resultingItemURL: nil); if presetStore.defaultName == name { presetStore.defaultName = nil } }
         catch { lastError = "Couldn't remove the preset: \(error.localizedDescription)" }
     }
     public func applyPreset(at url: URL) {
@@ -105,25 +125,25 @@ struct EditorTopBar: View {
             Button { model.paletteVisible = true } label: { Image(systemName: "command") }
                 .help("Command palette (⌘K)").accessibilityLabel("Commands")
             Menu {
-                Button("Create preset from this look…") { if let n = EditorPresets.promptName() { model.savePreset(named: n); presetNames = EditorPresets.names() } }
+                Button("Create preset from this look…") { if let n = EditorPresets.promptName() { model.savePreset(named: n); presetNames = model.presetStore.names() } }
                 Divider()
                 if presetNames.isEmpty { Text("No presets yet") }
                 ForEach(presetNames, id: \.self) { n in
-                    let badges = [model.presetMatchesProject(named: n) ? "Matches project" : nil, EditorPresets.defaultName == n ? "Default" : nil].compactMap { $0 }
+                    let badges = [model.presetMatchesProject(named: n) ? "Matches project" : nil, model.presetStore.defaultName == n ? "Default" : nil].compactMap { $0 }
                     Menu(badges.isEmpty ? n : "\(n)  ·  \(badges.joined(separator: ", "))") {
-                        Button("Apply") { model.applyPreset(at: EditorPresets.url(n)) }
-                        Button("Rename…") { if let new = EditorPresets.promptName(title: "Rename preset", initial: n, confirm: "Rename") { model.renamePreset(from: n, to: new); presetNames = EditorPresets.names() } }
+                        Button("Apply") { model.applyPreset(at: model.presetStore.url(n)) }
+                        Button("Rename…") { if let new = EditorPresets.promptName(title: "Rename preset", initial: n, confirm: "Rename") { model.renamePreset(from: n, to: new); presetNames = model.presetStore.names() } }
                         Button("Update to match current project") { model.updatePreset(named: n) }
-                        Button(EditorPresets.defaultName == n ? "Don't use as default" : "Use as default for new projects") {
-                            EditorPresets.defaultName = EditorPresets.defaultName == n ? nil : n
+                        Button(model.presetStore.defaultName == n ? "Don't use as default" : "Use as default for new projects") {
+                            model.presetStore.defaultName = model.presetStore.defaultName == n ? nil : n
                         }
                         Divider()
-                        Button("Remove", role: .destructive) { model.removePreset(named: n); presetNames = EditorPresets.names() }
+                        Button("Remove", role: .destructive) { model.removePreset(named: n); presetNames = model.presetStore.names() }
                     }
                 }
             } label: { Label("Presets", systemImage: "square.stack") }
                 .menuStyle(.borderlessButton).fixedSize()
-                .onAppear { presetNames = EditorPresets.names() }
+                .onAppear { presetNames = model.presetStore.names() }
                 .help("Apply or save a look")
             Button { showExport = true } label: { Text("Export").fontWeight(.semibold).padding(.horizontal, 10) }
                 .buttonStyle(.borderedProminent).controlSize(.regular)
@@ -136,7 +156,8 @@ struct EditorTopBar: View {
             Button("Move to Trash", role: .destructive) {
                 guard let url = packageURL else { return }
                 // Close the window first (it saves), then trash, so nothing is written into a moved package.
-                NSApp.keyWindow?.close()
+                // This document's own window (not whichever window happens to be key).
+                EditorWindows.close(package: url)
                 NSWorkspace.shared.recycle([url])
             }
             Button("Cancel", role: .cancel) {}
@@ -163,6 +184,7 @@ struct PreviewControlsBar: View {
                 .popover(isPresented: $showCrop) { Form { CropSection(model: model) }.formStyle(.grouped).frame(width: 300, height: 300) }
                 .help("Crop the recording")
             Spacer()
+            PreviewOptionsMenu(model: model)
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).padding(.vertical, 6)

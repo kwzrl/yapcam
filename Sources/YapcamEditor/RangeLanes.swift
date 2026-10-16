@@ -7,10 +7,12 @@ public struct LayoutSegment: Equatable, Identifiable, Sendable {
     public var mode: String            // screen | camera | overlay | side_by_side
     public var cameraPosition: [Double]?
     public var cameraSize: Double?
+    /// Own layout settings for this interval (replaces the root settings; kept verbatim so edits never drop it).
+    public var settings: [String: JSONValue]?
 }
 
 public let layoutModes: [(label: String, value: String)] = [
-    ("Screen only", "screen"), ("Camera only", "camera"), ("Overlay", "overlay"), ("Side by side", "side_by_side")]
+    ("Screen only", "screen"), ("Camera only", "camera"), ("Overlay", "overlay"), ("Cutout", "cutout"), ("Split", "split"), ("Side by side", "side_by_side")]
 
 /// Camera layout segments and "hide cursor" ranges live in project settings as arrays; edits
 /// rewrite the whole array through `set`, which core validates and records as one undo step.
@@ -24,7 +26,9 @@ extension EditorModel {
             if case .array(let p)? = o["camera_position"] { pos = p.compactMap { if case .number(let v) = $0 { v } else { nil } } }
             var size: Double?
             if case .number(let v)? = o["camera_size"] { size = v }
-            return LayoutSegment(id: id, startNs: Int64(a), endNs: Int64(b), mode: mode, cameraPosition: pos, cameraSize: size)
+            var settings: [String: JSONValue]?
+            if case .object(let s)? = o["settings"] { settings = s }
+            return LayoutSegment(id: id, startNs: Int64(a), endNs: Int64(b), mode: mode, cameraPosition: pos, cameraSize: size, settings: settings)
         }
     }
 
@@ -43,6 +47,7 @@ extension EditorModel {
                                       "tl_end_ns": .number(Double(l.endNs)), "mode": .string(l.mode)]
         if let p = l.cameraPosition { o["camera_position"] = .array(p.map { .number($0) }) }
         if let s = l.cameraSize { o["camera_size"] = .number(s) }
+        if let s = l.settings { o["settings"] = .object(s) }
         return .object(o)
     }
     private func writeLayouts(_ ls: [LayoutSegment]) { set("camera.layouts", .array(ls.sorted { $0.startNs < $1.startNs }.map(layoutJSON))) }
@@ -59,6 +64,15 @@ extension EditorModel {
     }
     public func setLayoutMode(id: String, _ mode: String) {
         writeLayouts(layouts.map { var l = $0; if l.id == id { l.mode = mode }; return l })
+    }
+    /// Gives a segment its own settings (a copy of the current camera layout settings), or returns it to the root ones.
+    public func setLayoutOwnSettings(id: String, _ on: Bool) {
+        var root: [String: JSONValue] = [:]
+        if case .object(let o)? = value("camera.layout_settings") { root = o }
+        writeLayouts(layouts.map { var l = $0; if l.id == id { l.settings = on ? root : nil }; return l })
+    }
+    public func setLayoutSetting(id: String, key: String, _ v: JSONValue) {
+        writeLayouts(layouts.map { var l = $0; if l.id == id, l.settings != nil { l.settings?[key] = v }; return l })
     }
     public func removeLayout(id: String) { writeLayouts(layouts.filter { $0.id != id }) }
 
@@ -99,6 +113,8 @@ extension EditorModel {
 
     public func commitRange(key: String) {
         guard let r = zoomPreviewTake(key) else { return }
+        // A plain click on a chip previews its own span unchanged: nothing to write (no undo step, no dirty flag).
+        if let item = selectableItems.first(where: { $0.rangeKey == key }), item.startNs == r.start, item.endNs == r.end { return }
         if key.hasPrefix("cursor:"), let i = Int(key.dropFirst(7)), case .array(var rows)? = value("cursor.ranges"), rows.indices.contains(i),
            case .object(var o) = rows[i] {
             o["tl_start_ns"] = .number(Double(r.start)); o["tl_end_ns"] = .number(Double(r.end)); rows[i] = .object(o)
@@ -158,14 +174,14 @@ extension EditorModel {
     public func removeAudioRange(id: String) { write(audioRanges.filter { $0.id != id }) }
 
     /// Crop of the recorded screen as insets (fractions of the source) → `canvas.crop` [x, y, w, h].
-    public var cropInsets: (left: Double, top: Double, right: Double, bottom: Double) {
-        let c = numbers("canvas.crop")
+    public func cropInsets(path: String = "canvas.crop") -> (left: Double, top: Double, right: Double, bottom: Double) {
+        let c = numbers(path)
         guard c.count == 4 else { return (0, 0, 0, 0) }
         return (c[0], c[1], 1 - c[0] - c[2], 1 - c[1] - c[3])
     }
-    public func setCrop(left: Double, top: Double, right: Double, bottom: Double) {
+    public func setCrop(path: String = "canvas.crop", left: Double, top: Double, right: Double, bottom: Double) {
         let l = min(max(left, 0), 0.9), t = min(max(top, 0), 0.9)
         let r = min(max(right, 0), 0.9 - l), b = min(max(bottom, 0), 0.9 - t)
-        set("canvas.crop", color: [l, t, 1 - l - r, 1 - t - b])    // `color` writes a 4-number array
+        set(path, color: [l, t, 1 - l - r, 1 - t - b])    // `color` writes a 4-number array
     }
 }

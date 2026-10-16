@@ -46,16 +46,15 @@ struct BackgroundPanel: View {
         }
         Section("Look") {
             if effectiveMode == .blur || kind == "blurred_screen" {
-                NumberRow(model: model, title: "Background blur", path: "canvas.background.blur", range: 0...80, format: "%.0f", defaultValue: 24)
+                NumberRow(model: model, title: "Background blur", path: "canvas.background.blur", range: 0...100, format: "%.0f", defaultValue: model.factoryDefault(backgroundBlur: true))
             }
-            NumberRow(model: model, title: "Padding", path: "canvas.padding", range: 0...200, unit: "pt", format: "%.0f", defaultValue: 48)
-            NumberRow(model: model, title: "Rounded corners", path: "canvas.radius", range: 0...128, unit: "pt", format: "%.0f", defaultValue: 18)
+            PaddingRow(model: model)
+            NumberRow(model: model, title: "Rounded corners", path: "canvas.radius", range: 0...128, unit: "pt", format: "%.0f", defaultValue: model.factoryDefault(radius: true))
             InsetRows(model: model)
-            NumberRow(model: model, title: "Shadow size", path: "canvas.shadow.radius", range: 0...80, unit: "pt", format: "%.0f", defaultValue: 24)
-            NumberRow(model: model, title: "Shadow intensity", path: "canvas.shadow.opacity", range: 0...0.6, defaultValue: 0.3)
-            NumberRow(model: model, title: "Shadow distance", path: "canvas.shadow.offset_y", range: 0...48, unit: "pt", format: "%.0f", defaultValue: 8)
+            ShadowRows(model: model)
             NumberRow(model: model, title: "Texture", path: "canvas.background.noise", range: 0...1, defaultValue: 0)
             ToggleRow(model: model, title: "Window frame", path: "canvas.window_chrome")
+            ScreenQualityRows(model: model)
         }
     }
 
@@ -84,6 +83,42 @@ struct InsetRows: View {
         if model.number("canvas.inset") > 0 {
             NumberRow(model: model, title: "Inset width", path: "canvas.inset", range: 1...24, unit: "pt", format: "%.0f", defaultValue: 4)
             ColorRow(model: model, title: "Inset color", path: "canvas.inset_color", opacity: true)
+            InsetOriginRows(model: model)
+        }
+    }
+}
+
+/// Moves the inset border toward an edge (`canvas.inset_origin` [x, y] in -1…1; 0 = centered).
+struct InsetOriginRows: View {
+    @ObservedObject var model: EditorModel
+    @State private var x = 0.0
+    @State private var y = 0.0
+    private func current() -> (Double, Double) { let v = model.numbers("canvas.inset_origin"); return (v.first ?? 0, v.count > 1 ? v[1] : 0) }
+    private func commit() { model.set("canvas.inset_origin", .array([.number(x), .number(y)])) }
+    var body: some View {
+        LabeledContent("Border position, left ↔ right") {
+            Slider(value: $x, in: -1...1) { e in if !e { commit() } }.accessibilityLabel("Inset border horizontal position")
+        }
+        LabeledContent("Border position, top ↔ bottom") {
+            Slider(value: $y, in: -1...1) { e in if !e { commit() } }.accessibilityLabel("Inset border vertical position")
+        }
+        if x != 0 || y != 0 { Button("Center the border") { x = 0; y = 0; commit() }.buttonStyle(.borderless) }
+        Color.clear.frame(height: 0)
+            .onAppear { (x, y) = current() }
+            .onChange(of: model.revision) { _, _ in (x, y) = current() }
+    }
+}
+
+/// Spatial clean-up and upscaling of the recording (`canvas.screen_quality`; off unless chosen).
+struct ScreenQualityRows: View {
+    @ObservedObject var model: EditorModel
+    private var enabled: Bool { if case .object? = model.value("canvas.screen_quality") { true } else { false } }
+    var body: some View {
+        Toggle("Improve screen quality", isOn: Binding(get: { enabled }, set: { model.set("canvas.screen_quality", $0 ? .object([:]) : .null) }))
+        if enabled {
+            NumberRow(model: model, title: "Improvement", path: "canvas.screen_quality.improve_quality", range: 0...1, defaultValue: 0.5)
+            PickerRow(model: model, title: "Upscaling", path: "canvas.screen_quality.upscaling", options: [("Off", "off"), ("Fast", "fast"), ("Quality", "quality")])
+            Text("Smooths noise and banding and resamples small recordings; it is not an AI enhancement.").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -141,4 +176,52 @@ struct WallpaperBrowser: View {
         Button { model.applyRandomWallpaper() } label: { Label("Pick random", systemImage: "dice") }
             .disabled(model.wallpaperBusy != nil)
     }
+}
+
+/// Padding: a percentage of the shorter canvas edge in new projects (`canvas.padding_ratio`), output pixels in older ones.
+struct PaddingRow: View {
+    @ObservedObject var model: EditorModel
+    var body: some View {
+        if model.usesPaddingRatio {
+            NumberRow(model: model, title: "Padding", path: "canvas.padding_ratio", range: 0...0.25, unit: "%", format: "%.0f", scale: 100, defaultValue: 0.10)
+        } else {
+            NumberRow(model: model, title: "Padding", path: "canvas.padding", range: 0...200, unit: "pt", format: "%.0f", defaultValue: 48)
+        }
+    }
+}
+
+/// Shadow: Classic (size, intensity, distance) or Directional (intensity, distance, angle, blur) when core stores a style.
+struct ShadowRows: View {
+    @ObservedObject var model: EditorModel
+    var body: some View {
+        if model.hasShadowStyle {
+            Picker("Shadow", selection: Binding(get: { model.string("canvas.shadow.style", default: "classic") }, set: { model.set("canvas.shadow.style", string: $0) })) {
+                Text("Classic").tag("classic"); Text("Directional").tag("directional")
+            }.pickerStyle(.segmented)
+        }
+        NumberRow(model: model, title: "Shadow intensity", path: "canvas.shadow.opacity", range: 0...0.6, defaultValue: 0.3)
+        if model.hasShadowStyle && model.string("canvas.shadow.style") == "directional" {
+            NumberRow(model: model, title: "Distance", path: "canvas.shadow.distance", range: 0...100, unit: "pt", format: "%.0f", defaultValue: 25)
+            NumberRow(model: model, title: "Angle", path: "canvas.shadow.angle_deg", range: 0...180, unit: "°", format: "%.0f", defaultValue: 45)
+            NumberRow(model: model, title: "Blur", path: "canvas.shadow.blur", range: 0...30, format: "%.0f", defaultValue: 20)
+        } else {
+            NumberRow(model: model, title: "Shadow size", path: "canvas.shadow.radius", range: 0...80, unit: "pt", format: "%.0f", defaultValue: 24)
+            NumberRow(model: model, title: "Shadow distance", path: "canvas.shadow.offset_y", range: 0...48, unit: "pt", format: "%.0f", defaultValue: 8)
+        }
+    }
+}
+
+extension EditorModel {
+    /// Core's factory-default revision of this project (0 = created before the reference defaults).
+    public var defaultsRevision: Int { Int(number("defaults_revision", default: 0)) }
+    public var usesPaddingRatio: Bool { if case .number? = value("canvas.padding_ratio") { true } else { false } }
+    public var hasShadowStyle: Bool { if case .string? = value("canvas.shadow.style") { true } else { false } }
+    public var usesCursorPoints: Bool { if case .number? = value("cursor.size_points") { true } else { false } }
+    /// Reset targets follow the project's defaults revision (new projects: corners 16, background blur 0, motion blur 1).
+    func factoryDefault(radius: Bool = false, backgroundBlur: Bool = false) -> Double {
+        if radius { return defaultsRevision >= 1 ? 16 : 18 }
+        if backgroundBlur { return defaultsRevision >= 1 ? 0 : 24 }
+        return 0
+    }
+    var factoryMotionBlur: Double { defaultsRevision >= 1 ? 1 : 0 }
 }

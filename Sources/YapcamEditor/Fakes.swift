@@ -21,6 +21,12 @@ public final class FakeProject: EditingProject {
     public var silenceDelay: Duration = .zero
     public var clickTimesNs: [Int64] = []
     public var keyTimesNs: [Int64] = []
+    public var markerTimesNs: [Int64] = []
+    public private(set) var dismissedTypingIDs = Set<String>()
+    public private(set) var typingCommands: [String] = []
+    public var typingRecords: [TypingRecord] {
+        TypingBursts.detect(keyTimesNs).map { TypingRecord(id: "k\($0.startNs)", span: $0) }.filter { !dismissedTypingIDs.contains($0.id) }
+    }
     public var hasCamera = true
     public func frameGeometry(atNs: Int64) -> FrameGeometry? {
         FrameGeometry(canvasWidth: 1920, canvasHeight: 1080, dest: CGRect(x: 96, y: 54, width: 1728, height: 972))
@@ -86,11 +92,26 @@ public final class FakeProject: EditingProject {
                 z.startNs = map(z.startNs); z.endNs = map(z.endNs)
                 return z.endNs > z.startNs ? z : nil
             }
+        case .setClipSettings(let id, let patch):
+            guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
+            for (k, v) in patch {
+                switch (k, v) {
+                case ("mic_gain", .number(let x)): clips[i].micGain = x
+                case ("system_gain", .number(let x)): clips[i].systemGain = x
+                case ("hide_cursor", .bool(let x)): clips[i].hideCursor = x
+                case ("disable_smoothing", .bool(let x)): clips[i].disableSmoothing = x
+                default: throw NSError(domain: "Fake", code: 5, userInfo: [NSLocalizedDescriptionKey: "unknown clip setting \(k)"])
+                }
+            }
         case .setSpeed(let id, let speed):
             guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
             clips[i].speed = speed
         case .addZoom(let s, let e, let scale, let fx, let fy):
             zooms.append(TimelineZoom(id: newID("z"), startNs: s, endNs: e, mode: .manual, scale: scale, focusX: fx, focusY: fy))
+        case .insertZoom(let s, let e):
+            zooms.append(TimelineZoom(id: newID("z"), startNs: s, endNs: e, mode: .manual, scale: 2, focusX: 0.5, focusY: 0.5))
+        case .setZoomLens(let id, let lens):
+            if let i = zooms.firstIndex(where: { $0.id == id }) { zooms[i].lens = lens }
         case .updateZoom(let id, let s, let e, let scale, let fx, let fy, let ei, let eo, let en, let mode):
             guard let i = zooms.firstIndex(where: { $0.id == id }) else { return }
             if let s { zooms[i].startNs = s }; if let e { zooms[i].endNs = e }
@@ -100,6 +121,9 @@ public final class FakeProject: EditingProject {
         case .set(let path, let v): settings = Self.setting(settings, path.split(separator: ".").map(String.init)[...], v)
         case .autoZooms: autoZoomRuns += 1
         case .autoSpeedTyping: typingRuns += 1
+        case .applyTypingSuggestion(let id, let speed): typingCommands.append("apply \(id) \(speed)")
+        case .dismissTypingSuggestion(let id): typingCommands.append("dismiss \(id)"); dismissedTypingIDs.insert(id)
+        case .restoreTypingSuggestions: typingCommands.append("restore"); dismissedTypingIDs = []
         case .processSilence(let spans, let speed):
             processSilenceCalls.append((spans, speed))
             for sp in spans.sorted(by: { $0.startNs > $1.startNs }) {
@@ -138,6 +162,15 @@ public final class FakeProject: EditingProject {
         undoStack.append(snap); redoStack.removeAll()
     }
     public func wallpaperThumbnail(id: String) async -> CGImage? { nil }
+    public var cameraRecipes = [CameraRecipe(id: "warm-studio", name: "Warm studio"), CameraRecipe(id: "cool-daylight", name: "Cool daylight")]
+    public private(set) var importedLUTs: [URL] = []
+    public func importCameraLUT(_ file: URL) throws {
+        importedLUTs.append(file)
+        let snap = Snapshot(clips: clips, zooms: zooms, settings: settings)
+        settings = Self.setting(settings, ["camera", "style", "preset"][...], .string("lut"))
+        settings = Self.setting(settings, ["camera", "style", "lut_path"][...], .string("assets/lut-1.cube"))
+        undoStack.append(snap); redoStack.removeAll()
+    }
     public private(set) var importedBackgrounds: [URL] = []
     public func importBackgroundImage(_ file: URL) throws {
         importedBackgrounds.append(file)
@@ -196,12 +229,16 @@ public final class FakePlayer: PlaybackEngine {
     public private(set) var isPlaying = false
     public var onChange: (@MainActor () -> Void)?
     public private(set) var invalidations = 0
+    public private(set) var previewOptionCalls: [PreviewOptions] = []
+    public func setPreviewOptions(_ o: PreviewOptions) throws { previewOptionCalls.append(o) }
     public private(set) var seeks: [(Int64, Bool)] = []
     public init() {}
     public func play() { isPlaying = true; onChange?() }
     public func pause() { isPlaying = false; onChange?() }
     public func seek(toNs ns: Int64, precise: Bool) { currentNs = ns; seeks.append((ns, precise)); onChange?() }
     public func invalidate() { invalidations += 1 }
+    public private(set) var visualInvalidations = 0
+    public func invalidateVisuals() { visualInvalidations += 1; invalidations += 1 }
     public private(set) var speechCalls: [SpeechEnhancement?] = []
     public var speechFailure: Error?
     public func setSpeechEnhancement(_ settings: SpeechEnhancement?) throws {

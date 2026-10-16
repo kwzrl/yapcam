@@ -11,11 +11,22 @@ public struct TimelineClip: Equatable, Identifiable, Sendable {
     public var srcStartNs: Int64
     public var srcEndNs: Int64
     public var speed: Double
+    /// Per-clip settings (amplitudes 0…1, cursor flags); defaults mean "unchanged".
+    public var micGain = 1.0, systemGain = 1.0
+    public var hideCursor = false, disableSmoothing = false
     public init(id: String, srcStartNs: Int64, srcEndNs: Int64, speed: Double = 1) {
         self.id = id; self.srcStartNs = srcStartNs; self.srcEndNs = srcEndNs; self.speed = speed
     }
     /// Duration on the timeline after speed is applied.
     public var timelineDurationNs: Int64 { Int64(Double(srcEndNs - srcStartNs) / speed) }
+}
+
+public struct ZoomLensParams: Equatable, Sendable {
+    public static let radiusRange = 0.25...0.75
+    public var radius = 0.35, bevel = 0.2, chromaticAberration = 0.5
+    public init(radius: Double = 0.35, bevel: Double = 0.2, chromaticAberration: Double = 0.5) {
+        self.radius = radius; self.bevel = bevel; self.chromaticAberration = chromaticAberration
+    }
 }
 
 public struct TimelineZoom: Equatable, Identifiable, Sendable {
@@ -31,9 +42,12 @@ public struct TimelineZoom: Equatable, Identifiable, Sendable {
     public var easeInNs: Int64
     public var easeOutNs: Int64
     public var enabled: Bool
+    /// nil = classic (the whole screen scales); set = glass loupe (a magnifying lens over the screen).
+    public var lens: ZoomLensParams?
     public init(id: String, startNs: Int64, endNs: Int64, mode: Mode = .manual,
                 scale: Double = 2, focusX: Double = 0.5, focusY: Double = 0.5,
-                easeInNs: Int64 = 300_000_000, easeOutNs: Int64 = 300_000_000, enabled: Bool = true) {
+                easeInNs: Int64 = 300_000_000, easeOutNs: Int64 = 300_000_000, enabled: Bool = true, lens: ZoomLensParams? = nil) {
+        self.lens = lens
         self.id = id; self.startNs = startNs; self.endNs = endNs; self.mode = mode
         self.scale = scale; self.focusX = focusX; self.focusY = focusY
         self.easeInNs = easeInNs; self.easeOutNs = easeOutNs; self.enabled = enabled
@@ -43,6 +57,11 @@ public struct TimelineZoom: Equatable, Identifiable, Sendable {
 public struct WallpaperInfo: Equatable, Identifiable, Sendable {
     public var id: String, title: String, category: String
     public init(id: String, title: String, category: String) { self.id = id; self.title = title; self.category = category }
+}
+
+public struct CameraRecipe: Equatable, Identifiable, Sendable {
+    public var id: String, name: String
+    public init(id: String, name: String) { self.id = id; self.name = name }
 }
 
 public struct TimeSpan: Equatable, Sendable { public var startNs: Int64; public var endNs: Int64
@@ -55,14 +74,22 @@ public enum EditorCommand: Equatable, Sendable {
     case split(atNs: Int64)
     case deleteRange(startNs: Int64, endNs: Int64)
     case setSpeed(clipID: String, speed: Double)
+    case setClipSettings(clipID: String, patch: [String: JSONValue])
     case addZoom(startNs: Int64, endNs: Int64, scale: Double, focusX: Double, focusY: Double)
     case updateZoom(id: String, startNs: Int64?, endNs: Int64?, scale: Double?, focusX: Double?, focusY: Double?,
                     easeInNs: Int64? = nil, easeOutNs: Int64? = nil, enabled: Bool? = nil, mode: TimelineZoom.Mode? = nil)
+    /// New zoom with the project's remembered (last edited) style; focus is centred.
+    case insertZoom(startNs: Int64, endNs: Int64)
+    /// nil = classic style; otherwise the glass loupe with these parameters.
+    case setZoomLens(id: String, lens: ZoomLensParams?)
     case removeZoom(id: String)
     case set(path: String, value: JSONValue)
     case autoZooms
     case autoSpeedTyping(speed: Double)
     case processSilence(spans: [TimeSpan], speed: Double?)   // speed nil = cut
+    case applyTypingSuggestion(id: String, speed: Double)
+    case dismissTypingSuggestion(id: String)
+    case restoreTypingSuggestions
     case batch([EditorCommand])
 }
 
@@ -121,6 +148,10 @@ public protocol EditingProject: AnyObject {
     var clickTimesNs: [Int64] { get }
     /// Timeline times of recorded key presses (edited timeline; empty when no keystrokes were recorded).
     var keyTimesNs: [Int64] { get }
+    /// Timeline times of the markers dropped while recording (mapped through cuts, speed and repeated clips).
+    var markerTimesNs: [Int64] { get }
+    /// Typing bursts on the edited timeline (one record per retained occurrence; occurrences of one burst share an id).
+    var typingRecords: [TypingRecord] { get }
     func frameGeometry(atNs: Int64) -> FrameGeometry?
     var hasCamera: Bool { get }
     /// The recording has cursor movement data (not an external device) / typed keys were recorded.
@@ -141,6 +172,9 @@ public protocol EditingProject: AnyObject {
     var wallpapers: [WallpaperInfo] { get }
     func applyWallpaper(id: String) async throws
     func wallpaperThumbnail(id: String) async -> CGImage?
+    /// The twelve original camera color recipes of core and a `.cube` import (one undo step; core registers the file).
+    var cameraRecipes: [CameraRecipe] { get }
+    func importCameraLUT(_ file: URL) throws
     /// Copy an image into the package and use it as the background (one undo step).
     func importBackgroundImage(_ file: URL) throws
     /// Look presets: core's portable setting export/import (one undo step for import).
@@ -158,8 +192,12 @@ public protocol PlaybackEngine: AnyObject {
     func pause()
     func seek(toNs: Int64, precise: Bool)
     func invalidate()
+    /// Refresh after an appearance-only edit (keeps audio and decoder caches). Engines without it rebuild fully.
+    func invalidateVisuals()
     /// nil = off. Preview re-prepares its audio when the settings change.
     func setSpeechEnhancement(_ settings: SpeechEnhancement?) throws
+    /// Local preview controls (size cap, resolution, speed, motion blur); engines without them ignore the call.
+    func setPreviewOptions(_ options: PreviewOptions) throws
     /// Called by the model whenever `currentNs`/`isPlaying` change.
     var onChange: (@MainActor () -> Void)? { get set }
 }
@@ -189,14 +227,59 @@ public struct ExportRequest: Equatable, Sendable {
     public var speech: SpeechEnhancement?
     public var format: ExportFormat
     public var quality: Double
+    /// Reference-style compression preset; when set it wins over `quality` (MP4/MOV only).
+    public var compression: CompressionPreset?
+    public var gifHighQuality: Bool
+    public var gifDisableLoop: Bool
     public init(height: Int, fps: Int, destination: URL, includeAudio: Bool = true, speech: SpeechEnhancement? = nil,
-                format: ExportFormat = .mp4h264, quality: Double = 0.8) {
+                format: ExportFormat = .mp4h264, quality: Double = 0.8, compression: CompressionPreset? = nil,
+                gifHighQuality: Bool = true, gifDisableLoop: Bool = false) {
         self.height = height; self.fps = fps; self.destination = destination; self.includeAudio = includeAudio; self.speech = speech
-        self.format = format; self.quality = quality
+        self.format = format; self.quality = quality; self.compression = compression
+        self.gifHighQuality = gifHighQuality; self.gifDisableLoop = gifDisableLoop
     }
 }
 
+/// Planned output of an export: even pixel size, estimated file size(s) and render time.
+public struct ExportEstimateInfo: Equatable, Sendable {
+    public var width: Int, height: Int
+    public var bytes: Int64
+    public var renderSeconds: Double
+    public init(width: Int, height: Int, bytes: Int64, renderSeconds: Double) {
+        self.width = width; self.height = height; self.bytes = bytes; self.renderSeconds = renderSeconds
+    }
+}
+
+/// Where an export is in the shared render queue (one export renders at a time; the others wait in order).
+public enum ExportQueueStatus: Sendable, Equatable { case waiting, preparing, rendering }
+
 public protocol ExportEngine: Sendable {
+    /// Same as `run(_:progress:)`, additionally reporting queue phases (may be called off the main actor).
+    func run(_ request: ExportRequest, progress: @Sendable @escaping (Double) -> Void,
+             status: @Sendable @escaping (ExportQueueStatus) -> Void) async throws -> URL
     /// Cancel by cancelling the surrounding Task. Throws on failure; returns the verified file.
     func run(_ request: ExportRequest, progress: @Sendable @escaping (Double) -> Void) async throws -> URL
+    /// Planning numbers for the sheet's readout; nil when the engine cannot estimate.
+    func estimate(for request: ExportRequest) -> ExportEstimateInfo?
+}
+public extension ExportEngine {
+    func estimate(for request: ExportRequest) -> ExportEstimateInfo? { nil }
+    /// Engines without a queue report nothing.
+    func run(_ request: ExportRequest, progress: @Sendable @escaping (Double) -> Void,
+             status: @Sendable @escaping (ExportQueueStatus) -> Void) async throws -> URL { try await run(request, progress: progress) }
+}
+
+public extension EditingProject { var markerTimesNs: [Int64] { [] } }
+
+/// One keystroke burst occurrence on the timeline, identified by core's source-stable suggestion id.
+public struct TypingRecord: Equatable, Sendable { public var id: String; public var span: TimeSpan }
+
+extension EditorCommand {
+    /// Settings paths whose edits only change how frames look (never clip mapping, audio or timing).
+    static let visualPrefixes = ["canvas.background", "canvas.padding", "canvas.radius", "canvas.shadow", "canvas.inset",
+                                 "canvas.window_chrome", "canvas.screen_quality", "cursor.size", "cursor.set", "camera.style"]
+    var isVisualOnly: Bool {
+        guard case .set(let path, _) = self else { return false }
+        return Self.visualPrefixes.contains { path == $0 || path.hasPrefix($0 + ".") || path.hasPrefix($0 + "_") }
+    }
 }

@@ -39,13 +39,19 @@ public final class EditorModel: ObservableObject {
     public let playhead = PlayheadState()
     public private(set) var playheadNs: Int64 { get { playhead.ns } set { if playhead.ns != newValue { playhead.ns = newValue } } }
     public private(set) var isPlaying: Bool { get { playhead.isPlaying } set { if playhead.isPlaying != newValue { playhead.isPlaying = newValue } } }
+    /// Where this document's presets and remembered settings live (injectable; isolated outside the real app).
+    public var presetStore: PresetStore = EditorPresets.currentStore
+    /// `cursor.set_id` values the open core accepts (from its `cursor_library` query); drives the cursor set carousel.
+    public var cursorSetIDs: [String] = []
+    public var defaults: UserDefaults = EditorPresets.currentStore.defaults
     @Published public var paletteVisible = false
+    @Published public var previewOptions = PreviewOptions()
+    @Published public var silenceRangesState: SilenceRangesState = .idle
+    var silenceRangesTask: Task<Void, Never>?
     @Published public var speedMenuVisible = false
     var lastRegionStyle: HighlightRegion?
     /// Typing suggestion whose popover is open (start of its span), and the ones the user dismissed.
     @Published public var typingPopover: Int64?
-    var dismissedTyping = Set<Int64>()
-    var dismissedTypingRevision = 0
     @Published public var volumeMenuVisible = false
     public var volumeMenuSystem = false
     public var itemClipboard: ItemClipboard?
@@ -58,6 +64,8 @@ public final class EditorModel: ObservableObject {
     @Published public var captionState: CaptionState = .idle
     /// Supplies transcript JSON (RecordingTranscript). Set by the document; nil = transcription unavailable.
     public var captionSource: (@Sendable () async throws -> Data)?
+    /// Options-aware transcription (keyterms, language); `force` = ignore an existing transcript file and recognise again.
+    public var captionSourceWithOptions: (@Sendable (TranscriptionOptions, Bool) async throws -> Data)?
     var captionTask: Task<Void, Never>?
     /// Project changed through a path that bypassed `perform` (transcript import, music import).
     func noteExternalEdit() { didEdit() }
@@ -88,11 +96,13 @@ public final class EditorModel: ObservableObject {
         saveNow()
         isClosed = true
         autosaveTask?.cancel()
-        for t in [silenceTask, captionTask, wallpaperTask, musicTask, pendingInvalidate] { t?.cancel() }
+        for t in [silenceTask, captionTask, wallpaperTask, musicTask, pendingInvalidate, silenceRangesTask] { t?.cancel() }
         player.pause()
         project.close()      // core refuses any mutation from now on, even from work that was already past its last cancellation check
     }
-    public var autosaveDelay: Duration = .seconds(2)
+    /// Same policy as core's `ProjectAutosaver`: save 30 s after the last edit, and only if nothing changed meanwhile.
+    /// (Unsaved edits are covered by core's recovery journal; closing the window saves at once.)
+    public var autosaveDelay: Duration = .seconds(30)
 
     public init(project: EditingProject, player: PlaybackEngine) {
         self.project = project
@@ -328,17 +338,17 @@ public final class EditorModel: ObservableObject {
         guard !isClosed else { return }
         do {
             try project.apply(command)
-            didEdit()
+            didEdit(visualOnly: command.isVisualOnly)
         } catch {
             lastError = error.localizedDescription
         }
     }
 
-    private func didEdit() {
+    private func didEdit(visualOnly: Bool = false) {
         revision += 1
         applySpeechToPlayer()
         if case .found = silenceState { silenceState = .idle }   // stale after any edit
-        requestPlayerRefresh()
+        requestPlayerRefresh(visualOnly: visualOnly)
         if playheadNs > durationNs { seek(toNs: durationNs) }
         saveState = .dirty
         scheduleAutosave()
@@ -389,7 +399,7 @@ public final class EditorModel: ObservableObject {
             return
         }
         let before = Set(zooms.map(\.id))
-        perform(.addZoom(startNs: start, endNs: end, scale: 2, focusX: 0.5, focusY: 0.5))
+        perform(.insertZoom(startNs: start, endNs: end))
         if let new = zooms.first(where: { !before.contains($0.id) }) { selection = .zoom(new.id) }
     }
 
@@ -437,6 +447,16 @@ public final class EditorModel: ObservableObject {
         perform(.updateZoom(id: id, startNs: nil, endNs: nil, scale: nil, focusX: nil, focusY: nil, easeInNs: max(0, inNs), easeOutNs: max(0, outNs)))
     }
 
+    /// Classic ↔ glass loupe; `lens` carries the (clamped) loupe parameters.
+    public func setZoomLens(id: String, _ lens: ZoomLensParams?) {
+        var l = lens
+        if l != nil {
+            l!.radius = min(max(l!.radius, ZoomLensParams.radiusRange.lowerBound), ZoomLensParams.radiusRange.upperBound)
+            l!.bevel = min(max(l!.bevel, 0), 1); l!.chromaticAberration = min(max(l!.chromaticAberration, 0), 1)
+        }
+        perform(.setZoomLens(id: id, lens: l))
+    }
+
     public func setZoomScale(id: String, _ scale: Double) {
         perform(.updateZoom(id: id, startNs: nil, endNs: nil, scale: min(max(scale, 1), 6), focusX: nil, focusY: nil))
     }
@@ -468,7 +488,7 @@ public final class EditorModel: ObservableObject {
 
     public func snapTargets(excludingZoom id: String? = nil, includePlayhead: Bool = true) -> [SnapTarget] {
         Snapping.targets(clips: clips, zooms: zooms, clicks: project.clickTimesNs,
-                         playheadNs: playheadNs, durationNs: durationNs, excludingZoom: id, includePlayhead: includePlayhead)
+                         playheadNs: playheadNs, durationNs: durationNs, markers: project.markerTimesNs, excludingZoom: id, includePlayhead: includePlayhead)
     }
 
     /// `includePlayhead: false` while scrubbing — the playhead must not snap to itself.
@@ -487,10 +507,14 @@ public final class EditorModel: ObservableObject {
     private var lastInvalidate: ContinuousClock.Instant?
     private var pendingInvalidate: Task<Void, Never>?
 
-    func requestPlayerRefresh() {
+    /// `visualOnly`: a known appearance edit (background, padding, corners, shadow, cursor artwork, camera grading) that cannot
+    /// change clip mapping or audio, so the player keeps its audio and snapshots. Anything else needs a full rebuild; a burst
+    /// that mixes both is refreshed fully.
+    func requestPlayerRefresh(visualOnly: Bool = false) {
+        if !visualOnly { pendingFullRefresh = true }
         let now = ContinuousClock.now
         if pendingInvalidate == nil, lastInvalidate.map({ now - $0 >= invalidateInterval }) ?? true {
-            lastInvalidate = now; player.invalidate(); return
+            lastInvalidate = now; refreshPlayer(); return
         }
         guard pendingInvalidate == nil else { return }
         let wait = invalidateInterval - (lastInvalidate.map { now - $0 } ?? .zero)
@@ -498,8 +522,13 @@ public final class EditorModel: ObservableObject {
             try? await Task.sleep(for: max(wait, .milliseconds(1)))
             guard let self, !Task.isCancelled else { return }
             pendingInvalidate = nil; lastInvalidate = .now
-            if !isClosed { player.invalidate() }
+            if !isClosed { refreshPlayer() }
         }
+    }
+    private var pendingFullRefresh = false
+    private func refreshPlayer() {
+        let full = pendingFullRefresh; pendingFullRefresh = false
+        if full { player.invalidate() } else { player.invalidateVisuals() }
     }
     /// Test hook: wait for a trailing refresh.
     public func waitForPlayerRefresh() async { await pendingInvalidate?.value }
@@ -508,11 +537,12 @@ public final class EditorModel: ObservableObject {
 
     private func scheduleAutosave() {
         autosaveTask?.cancel()
-        let delay = autosaveDelay
+        let delay = autosaveDelay, expected = revision
         autosaveTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
             if Task.isCancelled { return }
-            self?.saveNow()
+            guard let self, self.revision == expected else { return }     // a newer edit scheduled its own save
+            self.saveNow()
         }
     }
 

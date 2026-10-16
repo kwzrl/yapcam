@@ -18,7 +18,7 @@ import UniformTypeIdentifiers
     /// Opens `package/project.json`, or creates a project when only a recording exists.
     /// A leftover autosave journal is applied by core; pass `restoreUnsavedChanges: false`
     /// to discard it first (see `EditorWindows` for the prompt).
-    public init(package: URL, restoreUnsavedChanges: Bool = true) throws {
+    public init(package: URL, restoreUnsavedChanges: Bool = true, presets: PresetStore = EditorPresets.currentStore) throws {
         if !restoreUnsavedChanges { Self.discardJournal(package) }
         let restored = restoreUnsavedChanges && Self.hasUnsavedJournal(package)
         let fm = FileManager.default
@@ -26,10 +26,8 @@ import UniformTypeIdentifiers
         let hasProject = ["project.json", "project.json.prev", "autosave/project.json"]
             .contains { fm.fileExists(atPath: package.appendingPathComponent($0).path) }
         project = hasProject ? try Project.open(package: package) : try Project.create(package: package)
-        if !hasProject, let name = EditorPresets.defaultName, FileManager.default.fileExists(atPath: EditorPresets.url(name).path) {
-            // New projects start from the preset marked "use as default for new projects", if there is one.
-            try? project.importPreset(from: EditorPresets.url(name))
-        }
+        // New projects start from the preset marked "use as default for new projects", if there is one.
+        if !hasProject { EditorPresets.applyDefaultPreset(to: project, from: presets) }
         let source = ProjectRenderSource(project)
         player = try PreviewPlayer(project: source)
         adapter = PreviewPlayerAdapter(player: player)
@@ -39,9 +37,21 @@ import UniformTypeIdentifiers
         title = package.deletingPathExtension().lastPathComponent
         if !hasProject { try? project.save() }
         if restored { model.markRecoveredUnsaved() }   // journal-only state must be written on close
+        export.remember(in: .dialog, defaults: presets.defaults)
+        model.presetStore = presets; model.defaults = presets.defaults
+        model.loadStoredPreviewOptions()
+        struct Library: Decodable { struct Item: Decodable { var id: String }; var sets: [Item] }
+        model.cursorSetIDs = ((try? project.query("{\"q\":\"cursor_library\"}", as: Library.self))?.sets ?? []).map(\.id)
         model.fitTimeline(width: 900)
         model.copyFrameHandler = { [weak self] in self?.copyCurrentFrame() }
         let transcriptURL = package.appendingPathComponent("recording/transcript.json")
+        model.captionSourceWithOptions = { options, force in
+            // An existing transcript is reused unless the user asked to regenerate it.
+            if !force, let data = try? Data(contentsOf: transcriptURL) { return data }
+            if let t = EditorWindows.transcriberWithOptions { return try await t(package, options) }
+            guard let t = EditorWindows.transcriber else { throw EditorError.transcriptionUnavailable }
+            return try await t(package)
+        }
         model.captionSource = {
             // An existing transcript is used as is; otherwise the app-provided on-device transcriber runs.
             if let data = try? Data(contentsOf: transcriptURL) { return data }

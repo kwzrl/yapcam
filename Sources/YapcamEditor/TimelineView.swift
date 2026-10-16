@@ -51,6 +51,7 @@ struct TimelineView: View {
     @ObservedObject var model: EditorModel
     @State private var viewportWidth: CGFloat = 800
     @State private var drag: DragKind?
+    @State private var dragMoved = false
     private var layout: TimelineLayout { TimelineLayout(lanes: model.visibleLanes) }
 
     private enum DragKind {
@@ -71,6 +72,11 @@ struct TimelineView: View {
             ZStack(alignment: .topLeading) {
                 Ruler(geometry: g, width: contentW)
                     .frame(width: contentW, height: TimelineLayout.rulerHeight)
+                ForEach(Array(model.project.markerTimesNs.enumerated()), id: \.offset) { _, ns in
+                    Image(systemName: "flag.fill").font(.system(size: 9)).foregroundStyle(.orange)
+                        .offset(x: g.x(forNs: ns) - 2, y: 1).allowsHitTesting(false)
+                        .accessibilityLabel("Marker at \(formatTimecode(ns))")
+                }
                 clipTrack(g)
                 zoomTrack(g)
                 if layout.lanes.contains(.typing) { typingLane(g) }
@@ -295,7 +301,10 @@ struct TimelineView: View {
     private func timelineDrag(_ g: TimelineGeometry) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { v in
-                if drag == nil { drag = begin(at: v.startLocation, g) }
+                if drag == nil { drag = begin(at: v.startLocation, g); dragMoved = false }
+                // A click is not a drag: nothing previews or snaps until the pointer actually moved.
+                if !dragMoved { dragMoved = abs(v.translation.width) >= 3 || abs(v.translation.height) >= 3 }
+                if !dragMoved, case .scrub = drag! {} else if !dragMoved { return }
                 let ns = g.ns(forX: v.location.x)
                 switch drag! {
                 case .inert: break
@@ -473,7 +482,10 @@ struct TypingPopover: View {
                 Button("Apply to all (\(model.typingSuggestions.count))") { model.typingSpeed = speed; model.applyAllTypingSuggestions() }
                     .keyboardShortcut(.return, modifiers: .command)
             }
-            Button("Remove suggestion", role: .destructive) { model.dismissTypingSuggestion(span) }.buttonStyle(.borderless)
+            HStack {
+                Button("Remove suggestion", role: .destructive) { model.dismissTypingSuggestion(span) }
+                Button("Restore removed") { model.restoreTypingSuggestions() }
+            }.buttonStyle(.borderless)
         }
         .padding(14).frame(width: 290)
         .onAppear { speed = model.typingSpeed }

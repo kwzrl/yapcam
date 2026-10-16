@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import SwiftUI
 import Carbon.HIToolbox
@@ -123,6 +124,7 @@ import YapcamEditor
 
 @MainActor @Suite struct PresetTests {
     @Test func saveListApplyRoundTrip() throws {
+        try withIsolatedPresets {
         let tmp = FileManager.default.temporaryDirectory.appending(path: "yapcam-preset-\(UUID().uuidString)", directoryHint: .isDirectory)
         let pkg = tmp.appending(path: "P.yapcam", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -138,6 +140,7 @@ import YapcamEditor
         try PresetStore.apply(file, to: project)           // restores the exported look
         #expect(PresetStore.clean("  a/b ") == "a-b")
         #expect(throws: EngineError.self) { try PresetStore.save(project, as: "   ") }
+    }
     }
 }
 
@@ -231,7 +234,7 @@ import YapcamEditor
     // new #2: adding a preset that already is the library copy must not delete it.
     @Test func addingLibraryPresetToItselfKeepsIt() throws {
         let lib = try temp(); defer { try? FileManager.default.removeItem(at: lib) }
-        PresetStore.directoryOverride = lib; defer { PresetStore.directoryOverride = nil }
+        try PresetIsolation.$directory.withValue(lib) {
         let file = lib.appending(path: "Look.yapcampreset")
         try Data("one".utf8).write(to: file)
         try PresetStore.addToLibrary(file)
@@ -244,19 +247,22 @@ import YapcamEditor
         #expect(try String(contentsOf: file, encoding: .utf8) == "two")
         #expect(FileManager.default.fileExists(atPath: other.path))
         #expect(PresetStore.names() == ["Look"])                 // no leftover temp files
+        }
     }
 
     @Test func failedAddKeepsExistingPreset() throws {
         let lib = try temp(); defer { try? FileManager.default.removeItem(at: lib) }
-        PresetStore.directoryOverride = lib; defer { PresetStore.directoryOverride = nil }
-        let file = lib.appending(path: "Look.yapcampreset")
-        try Data("keep".utf8).write(to: file)
-        #expect(throws: (any Error).self) { try PresetStore.addToLibrary(URL(filePath: "/nonexistent/Look.yapcampreset")) }
-        #expect(try String(contentsOf: file, encoding: .utf8) == "keep")
+        try PresetIsolation.$directory.withValue(lib) {
+            let file = lib.appending(path: "Look.yapcampreset")
+            try Data("keep".utf8).write(to: file)
+            #expect(throws: (any Error).self) { try PresetStore.addToLibrary(URL(filePath: "/nonexistent/Look.yapcampreset")) }
+            #expect(try String(contentsOf: file, encoding: .utf8) == "keep")
+        }
     }
 
     // new #4: applying a preset refreshes the editor model and persists.
     @Test func applyingPresetUpdatesEditorAndSaves() throws {
+        try withIsolatedPresets {
         let dir = try temp(); defer { try? FileManager.default.removeItem(at: dir) }
         let target = try fixturePackage(in: dir, name: "T")
         let source = try fixturePackage(in: dir, name: "S")
@@ -272,6 +278,7 @@ import YapcamEditor
         let saved = try Project.open(package: target)
         let json = try String(data: saved.toJSON(), encoding: .utf8) ?? ""
         #expect(json.contains("0.31"))                                       // persisted without another edit
+    }
     }
 
     // new #5: production transcriber is installed (never a fake).
@@ -575,6 +582,7 @@ import YapcamEditor
 
     /// The same edit sequence the flag runs, on a model over a synthetic package, then the reopen comparison.
     @Test func scriptedEditsSurviveSaveAndReopen() throws {
+        try withIsolatedPresets {
         let dir = FileManager.default.temporaryDirectory.appending(path: "yapcam-edsel-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -601,6 +609,7 @@ import YapcamEditor
         let again = try EditorDocument(package: pkg, restoreUnsavedChanges: true)
         #expect((again.model.clips.count, again.model.zooms.count, again.model.durationNs) == want)
         #expect(abs(again.model.number("canvas.padding") - 72) < 1e-9)
+    }
     }
 }
 
@@ -869,5 +878,887 @@ import YapcamEditor
     @Test func displayFrameInCGCoordinates() {
         let f = CGRect(x: 0, y: 1050, width: 1512, height: 982)        // display above the primary
         #expect(OverlayGeometry.cgFrame(of: f, primaryMaxY: 1050) == CGRect(x: 0, y: -982, width: 1512, height: 982))
+    }
+}
+
+/// Own preset folder and own defaults for the duration of `body`: tests never touch the user's real preset
+/// library or default-preset choice, and parallel tests can't see each other's.
+@MainActor func withIsolatedPresets<T>(_ body: () throws -> T) throws -> T {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "yapcam-presets-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let suiteName = "mov.yapcam.Yapcam.test-\(UUID().uuidString)"
+    let suite = UserDefaults(suiteName: suiteName)!
+    defer { try? FileManager.default.removeItem(at: dir); suite.removePersistentDomain(forName: suiteName) }
+    return try PresetIsolation.$directory.withValue(dir) {
+        try PresetIsolation.$defaultsSuiteName.withValue(suiteName) { try body() }
+    }
+}
+
+@MainActor @Suite struct WindowSizeAndIgnoreTests {
+    @Test func sizeTextParsing() {
+        #expect(WindowAX.parseSize("1280x720") == CGSize(width: 1280, height: 720))
+        #expect(WindowAX.parseSize(" 1280 × 720 ") == CGSize(width: 1280, height: 720))
+        #expect(WindowAX.parseSize("1024,768") == CGSize(width: 1024, height: 768))
+        for bad in ["", "1280", "axb", "100x720", "1280x100", "9000x800", "1x2x3"] { #expect(WindowAX.parseSize(bad) == nil, "\(bad)") }
+    }
+
+    @Test func ignoredWindowsAreSkippedWhenPointing() {
+        func row(_ id: UInt32, _ r: CGRect) -> WindowRow { WindowRow(id: id, pid: 10, layer: 0, app: "A", title: "t", bounds: r) }
+        let rows = [row(1, CGRect(x: 0, y: 0, width: 500, height: 400)), row(2, CGRect(x: 0, y: 0, width: 800, height: 600))]
+        #expect(WindowHit.pick(from: rows, at: CGPoint(x: 10, y: 10), excludingPID: 99)?.id == 1)
+        #expect(WindowHit.pick(from: rows, at: CGPoint(x: 10, y: 10), excludingPID: 99, ignoring: [1])?.id == 2)
+    }
+
+    @Test func savedSizesPersistMostRecentFirst() {
+        let suite = UserDefaults(suiteName: "mov.yapcam.Yapcam.test-\(UUID().uuidString)")!
+        let s = AppSettings(store: suite)
+        s.savedWindowSizes = ["1280x720", "800x600"]
+        #expect(AppSettings(store: suite).savedWindowSizes == ["1280x720", "800x600"])
+    }
+}
+
+// MARK: - QA hooks: hotkey scripts and after-recording choices
+
+@MainActor @Suite struct HotkeyScriptTests {
+    private func parse(_ t: String) -> ([HotkeyStep]?, String?) { var e: String?; let r = HotkeyStep.parse(t, error: &e); return (r, e) }
+
+    @Test func parsesActionsWaitsKeysAndExpectations() {
+        let (steps, err) = parse("recordDisplay, wait:1.5,return,wait:3,marker,pauseResume,expect:paused,restart,return,startStop")
+        #expect(err == nil)
+        #expect(steps == [.hotkey(.recordDisplay), .wait(1.5), .key("return"), .wait(3), .hotkey(.marker), .hotkey(.pauseResume),
+                          .expect("paused"), .hotkey(.restart), .key("return"), .hotkey(.startStop)])
+    }
+
+    @Test func everyActionNameIsAcceptedAndBadStepsExplainThemselves() {
+        for a in HotkeyAction.allCases { #expect(parse(a.rawValue).0 == [.hotkey(a)], "\(a)") }
+        for bad in ["", " , ", "nope", "wait:abc", "wait:-1", "wait:9999", "startStop,whatever"] {
+            let (r, e) = parse(bad)
+            #expect(r == nil && !(e ?? "").isEmpty, "\(bad)")
+        }
+        #expect(parse("nope").1?.contains("startStop") == true)       // lists what is valid
+    }
+
+    @Test func carbonModifiersBecomeEventFlags() {
+        let f = SelfTestKeys.flags(for: UInt32(cmdKey | controlKey))
+        #expect(f.contains(.maskCommand) && f.contains(.maskControl) && !f.contains(.maskAlternate) && !f.contains(.maskShift))
+        let all = SelfTestKeys.flags(for: UInt32(cmdKey | optionKey | controlKey | shiftKey))
+        #expect(all.contains([.maskCommand, .maskAlternate, .maskControl, .maskShift]))
+        #expect(SelfTestKeys.flags(for: 0).isEmpty)
+        // the default start/stop shortcut posts ⌃⌘ + Return
+        let c = HotkeyAction.startStop.defaultCombo!
+        #expect(Int(c.keyCode) == kVK_Return && SelfTestKeys.flags(for: c.modifiers).contains([.maskCommand, .maskControl]))
+    }
+
+    @Test func phaseNamesForExpectations() {
+        #expect(SelfTestKeys.matches(.recording, "recording") && SelfTestKeys.matches(.paused, "paused") && SelfTestKeys.matches(.idle, "idle"))
+        #expect(SelfTestKeys.matches(.countdown(3), "countdown") && !SelfTestKeys.matches(.recording, "paused"))
+    }
+
+    @Test func afterRecordingChoicesAreTheDocumentedFour() {
+        #expect(SelfTestOptions.afterRecordingChoices == ["create", "widget", "copy", "save"])
+        #expect(SelfTestOptions() == SelfTestOptions(hotkeyScript: nil, afterRecording: nil, saveTo: nil))
+    }
+}
+
+@MainActor @Suite struct ExportGuardTests {
+    @Test func timeoutMessagesAreActionableAndMentionTheRecordingIsSafe() {
+        for e in [QuickExport.QuickExportError.stalled(60)] {
+            #expect(e.message.contains("recording is safe") && e.message.contains("editor"))
+            #expect(!e.message.contains("Error Domain"))
+        }
+        #expect(QuickExport.stallLimit == 60 && QuickExport.setupLimit == 180)
+        // R3-UI-2: total length never stops an export; only missing progress does.
+        #expect(!QuickExport.isStalled(idleFor: 30, hasProgress: true))
+        #expect(QuickExport.isStalled(idleFor: 61, hasProgress: true))
+        #expect(!QuickExport.isStalled(idleFor: 120, hasProgress: false))   // setup before first progress
+        #expect(QuickExport.isStalled(idleFor: 181, hasProgress: false))
+    }
+
+    @Test func autoConfirmAnswersConfirmationsWithoutABlockingDialog() {
+        let rec = RecordingController.shared
+        RecordingController.autoConfirm = true; defer { RecordingController.autoConfirm = false }
+        // Not recording: nothing to confirm, nothing blocks.
+        rec.confirmRestart(); rec.confirmFinish()
+        #expect(rec.phase == .idle)
+    }
+
+    @Test func selfTestOptionsKnowAutoConfirmAndWatchdog() {
+        var o = SelfTestOptions()
+        #expect(!o.autoConfirm && o.watchdog == nil)
+        o.autoConfirm = true; o.watchdog = 90
+        #expect(o.autoConfirm && o.watchdog == 90)
+    }
+}
+
+@MainActor @Suite struct OverlayKeyTests {
+    @Test func returnStartsAndEscapeCancelsInEveryOverlay() {
+        for key: UInt16 in [36, 76] { #expect(OverlayKeys.action(keyCode: key, typing: false) == .start) }
+        #expect(OverlayKeys.action(keyCode: 53, typing: false) == .cancel)
+        #expect(OverlayKeys.action(keyCode: 53, typing: true) == .cancel)          // Esc cancels even while typing
+    }
+
+    @Test func returnBelongsToANumberFieldWhileItIsBeingEdited() {
+        #expect(OverlayKeys.action(keyCode: 36, typing: true) == .pass)
+        #expect(OverlayKeys.action(keyCode: 76, typing: true) == .pass)
+    }
+
+    @Test func otherKeysPassThrough() {
+        for key: UInt16 in [0, 12, 49, 123, 124, 125, 126, 51] { #expect(OverlayKeys.action(keyCode: key, typing: false) == .pass, "\(key)") }
+    }
+
+    /// The monitor is what makes Return work whichever control has focus; it must be installed and removed cleanly.
+    @Test func keyMonitorInstallsAndRemoves() {
+        _ = NSApplication.shared
+        let token = OverlayKeys.install(start: {}, cancel: {})
+        #expect(token != nil)
+        OverlayKeys.remove(token)
+        OverlayKeys.remove(nil)        // removing nothing is harmless
+    }
+
+    /// F16: one activation request can be lost, so the first Return went to another app. The claim repeats until key.
+    @Test func keyClaimRepeatsUntilTheOverlayIsKey() async {
+        var ready = false, claims = 0
+        let c = KeyClaim(isReady: { ready }, claim: { claims += 1; if claims == 3 { ready = true } }, interval: .milliseconds(1), maxAttempts: 10)
+        await c.run()
+        #expect(claims == 3 && !c.gaveUp)       // the first two requests were "lost"; stops once key
+    }
+
+    @Test func keyClaimDoesNothingWhenAlreadyKeyAndGivesUpWhenNeverKey() async {
+        var claims = 0
+        let ok = KeyClaim(isReady: { true }, claim: { claims += 1 }, interval: .milliseconds(1))
+        await ok.run()
+        #expect(claims == 0)
+        let never = KeyClaim(isReady: { false }, claim: { claims += 1 }, interval: .milliseconds(1), maxAttempts: 5)
+        await never.run()
+        #expect(claims == 5 && never.gaveUp)
+    }
+
+    @Test func keyClaimStopsWhenCancelled() async {
+        var claims = 0
+        let c = KeyClaim(isReady: { false }, claim: { claims += 1 }, interval: .milliseconds(1), maxAttempts: 1_000_000)
+        c.start(); c.cancel()
+        try? await Task.sleep(for: .milliseconds(20))
+        let seen = claims
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(claims == seen)
+    }
+
+    // (A show/hide test is deliberately absent: the overlays are process-wide singletons shared with the snapshot smoke test.)
+}
+
+// MARK: - Start sound (GAP-CAP-7)
+
+/// A clock that only moves when the test says so: no wall-clock thresholds, so machine load cannot change results.
+final class ManualClock: Clock, @unchecked Sendable {
+    struct Instant: InstantProtocol {
+        var offset: Duration
+        func advanced(by d: Duration) -> Instant { Instant(offset: offset + d) }
+        func duration(to other: Instant) -> Duration { other.offset - offset }
+        static func < (a: Instant, b: Instant) -> Bool { a.offset < b.offset }
+    }
+    private let lock = NSLock()
+    private var current = Instant(offset: .zero)
+    private var sleepers: [(deadline: Instant, id: Int, cont: CheckedContinuation<Void, Error>)] = []
+    private var nextID = 0
+    var now: Instant { lock.lock(); defer { lock.unlock() }; return current }
+    var minimumResolution: Duration { .nanoseconds(1) }
+    var sleeperCount: Int { lock.lock(); defer { lock.unlock() }; return sleepers.count }
+
+    private func allocateID() -> Int { lock.lock(); defer { lock.unlock() }; nextID += 1; return nextID }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        let id = allocateID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                if Task.isCancelled { lock.unlock(); c.resume(throwing: CancellationError()); return }
+                if deadline <= current { lock.unlock(); c.resume(); return }
+                sleepers.append((deadline, id, c)); lock.unlock()
+            }
+        } onCancel: {
+            self.lock.lock()
+            let hit = self.sleepers.first { $0.id == id }
+            self.sleepers.removeAll { $0.id == id }
+            self.lock.unlock()
+            hit?.cont.resume(throwing: CancellationError())
+        }
+    }
+
+    func advance(by d: Duration) {
+        lock.lock()
+        current = current.advanced(by: d)
+        let due = sleepers.filter { $0.deadline <= current }
+        sleepers.removeAll { $0.deadline <= current }
+        lock.unlock()
+        due.forEach { $0.cont.resume() }
+    }
+
+    /// Lets the code under test reach its sleeps (yields, no wall-clock timeout).
+    func waitForSleepers(_ n: Int) async { while sleeperCount < n { await Task.yield() } }
+}
+
+private struct ScriptedPlayer: CuePlayer {
+    enum Mode { case completes(Int), never, ignoresCancellation, throwing }
+    let mode: Mode
+    let clock: ManualClock
+    struct Boom: Error {}
+    func play(_ cue: Cue, gain: Float) async throws {
+        switch mode {
+        case .completes(let ms): try await clock.sleep(for: .milliseconds(ms))
+        case .never: try await clock.sleep(for: .seconds(60))
+        case .ignoresCancellation:
+            // Hung output device: never returns and does not react to cancellation.
+            await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+        case .throwing: throw Boom()
+        }
+    }
+}
+
+@Suite struct StartSoundGateTests {
+    /// Starts the gate on the manual clock; `finished` flips when the gate lets capture start.
+    private final class Probe: @unchecked Sendable { var finished = false }
+    private func start(_ mode: ScriptedPlayer.Mode, _ clock: ManualClock) -> (Task<Void, Never>, Probe) {
+        let probe = Probe()
+        let task = Task {
+            await StartSoundGate.run(player: ScriptedPlayer(mode: mode, clock: clock), clock: clock, log: { _ in })
+            probe.finished = true
+        }
+        return (task, probe)
+    }
+
+    @Test func startsWhenTheSoundFinishes() async {
+        let clock = ManualClock()
+        let (task, probe) = start(.completes(200), clock)
+        await clock.waitForSleepers(2)                 // sound (200 ms) and cap (540 ms) are both waiting
+        clock.advance(by: .milliseconds(199))
+        for _ in 0..<50 { await Task.yield() }
+        #expect(!probe.finished)
+        clock.advance(by: .milliseconds(1))            // t = 200 ms: sound done, cap not reached
+        await task.value
+        #expect(probe.finished)
+        #expect(clock.now.offset == .milliseconds(200))
+    }
+    @Test func neverCompletingSoundIsCutOffAt540() async {
+        let clock = ManualClock()
+        let (task, probe) = start(.never, clock)
+        await clock.waitForSleepers(2)
+        clock.advance(by: .milliseconds(539))
+        for _ in 0..<50 { await Task.yield() }
+        #expect(!probe.finished)
+        clock.advance(by: .milliseconds(1))            // t = 540 ms
+        await task.value
+        #expect(probe.finished)
+    }
+    @Test func aPlayerThatIgnoresCancellationStillCannotHoldTheStart() async {
+        let clock = ManualClock()
+        let (task, probe) = start(.ignoresCancellation, clock)
+        await clock.waitForSleepers(1)                 // only the cap is waiting
+        clock.advance(by: .milliseconds(540))
+        await task.value
+        #expect(probe.finished)
+    }
+    @Test func failingPlayerStartsWithoutWaitingForTheClock() async {
+        let clock = ManualClock()
+        let (task, probe) = start(.throwing, clock)
+        await task.value                               // no clock advance at all
+        #expect(probe.finished)
+        #expect(clock.now.offset == .zero)
+    }
+    @Test func gainAndLimitAreTheSpecValues() {
+        #expect(StartSoundGate.gain == 0.33)
+        #expect(StartSoundGate.limit == .milliseconds(540))
+    }
+    @Test func chimeIsOurOwnShortValidWav() {
+        for cue in [Cue.start, .stop] {
+            let wav = ChimeSynth.wav(cue)
+            #expect(wav.prefix(4) == "RIFF".data(using: .ascii)!)
+            #expect(ChimeSynth.duration(cue) < 0.54, "start chime must fit the gate")
+            #expect(wav.count == 44 + ChimeSynth.samples(cue).count * 2)
+            #expect(ChimeSynth.samples(cue).contains { abs($0) > 0.3 })
+        }
+        #expect((try? AVAudioPlayer(data: ChimeSynth.wav(.start))) != nil)
+    }
+}
+
+@MainActor @Suite struct StartSoundOrderTests {
+    @Test func countdownThenSoundThenCapture() async throws {
+        let log = EventLog()
+        let rec = RecordingController()   // own instance: the shared one is used by other suites
+        let settings = AppSettings.shared
+        let oldSounds = settings.playSounds, oldCountdown = settings.countdown
+        defer { settings.playSounds = oldSounds; settings.countdown = oldCountdown }
+        settings.playSounds = true; settings.countdown = 0
+        rec.engine = OrderEngine(log: log)
+        rec.cuePlayer = OrderPlayer(log: log)
+        rec.startSession( UIRecordingOptions(target: .display(1), systemAudio: false, microphoneID: nil, cameraID: nil,
+                                                    recordKeystrokes: false, maxFPS: 30, outputDirectory: FileManager.default.temporaryDirectory))
+        for _ in 0..<1500 where rec.phase != .recording { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(rec.phase == .recording)
+        #expect(await log.events == ["sound-start", "sound-end", "capture-start"])
+        await rec.cancelAndWait()
+    }
+}
+
+actor EventLog { var events: [String] = []; func add(_ e: String) { events.append(e) } }
+private struct OrderPlayer: CuePlayer {
+    let log: EventLog
+    func play(_ cue: Cue, gain: Float) async throws {
+        await log.add("sound-start"); try await Task.sleep(for: .milliseconds(100)); await log.add("sound-end")
+    }
+}
+
+@MainActor private final class OrderSession: EngineSession {
+    let log: EventLog
+    init(log: EventLog) { self.log = log }
+    var elapsed: TimeInterval { 0 }
+    var micLevel: Float { 0 }
+    var warnings: [String] { [] }
+    var failure: EngineError? { nil }
+    func start() async throws { await log.add("capture-start") }
+    func pause() async throws { await log.add("pause") }
+    func resume() async throws {}
+    var stopDelayMs = 0
+    func stop() async throws -> URL {
+        try? await Task.sleep(for: .milliseconds(stopDelayMs)); await log.add("stop-end")
+        return FileManager.default.temporaryDirectory
+    }
+    func cancel() async {}
+}
+@MainActor private struct OrderEngine: RecordingEngine {
+    let log: EventLog
+    var stopDelayMs = 0
+    var issues: [PreflightIssue] = []
+    func preflight(_ options: UIRecordingOptions) async -> [PreflightIssue] { issues }
+    func makeSession(_ options: UIRecordingOptions) -> EngineSession { let s = OrderSession(log: log); s.stopDelayMs = stopDelayMs; return s }
+    func registerExcluded(_ window: NSWindow) {}
+    func unregisterExcluded(_ window: NSWindow) {}
+    func openEditor(package: URL) {}
+    func interruptedPackages(in directory: URL) -> [URL] { [] }
+    func recover(_ package: URL) throws -> URL { package }
+}
+
+// MARK: - Camera max resolution (GAP-CAP-2)
+
+@MainActor @Suite struct CameraResolutionTests {
+    typealias S = CameraResolutionInfo.Size
+    let hd720Only = [S(width: 640, height: 480), S(width: 1280, height: 720)]
+    let uhd = [S(width: 1280, height: 720), S(width: 1920, height: 1080), S(width: 3840, height: 2160)]
+
+    @Test func lowResolutionDeviceWithBigChoiceShows720p() {
+        let t = CameraResolutionInfo.summary(maximum: .uhd4K, cameraSelected: true, formats: hd720Only)
+        #expect(t.contains("720p (1280×720)"), "\(t)")
+        #expect(t.contains("most this camera offers"))
+    }
+    @Test func fourKDeviceWith4KChoiceShows4K() {
+        #expect(CameraResolutionInfo.summary(maximum: .uhd4K, cameraSelected: true, formats: uhd) == "Will record at 4K (3840×2160).")
+    }
+    @Test func capBelowDeviceShowsCapAndWhatCameraCanDo() {
+        let t = CameraResolutionInfo.summary(maximum: .hd1080, cameraSelected: true, formats: uhd)
+        #expect(t.contains("1080p (1920×1080)") && t.contains("up to 4K"), "\(t)")
+        #expect(CameraResolutionInfo.effective(formats: uhd, maximum: .hd720) == S(width: 1280, height: 720))
+    }
+    @Test func noCameraExplainsWhenItApplies() {
+        #expect(CameraResolutionInfo.summary(maximum: .hd1080, cameraSelected: false, formats: nil) == "Applies when a camera is used.")
+    }
+    @Test func unknownDeviceFallsBackToHonestText() {
+        #expect(CameraResolutionInfo.summary(maximum: .hd1080, cameraSelected: true, formats: nil).contains("chosen when recording starts"))
+    }
+    @Test func choiceIsPersistedAndForwarded() throws {
+        let s = AppSettings.shared
+        let old = s.cameraMaxResolution; defer { s.cameraMaxResolution = old }
+        s.cameraMaxResolution = .uhd4K
+        #expect(AppDefaults.store.integer(forKey: "cameraMaxResolution") == 2160)
+        let sm = s.sourceMode; defer { s.sourceMode = sm }
+        s.sourceMode = .display
+        guard let o = try? RecordingController.shared.makeOptions() else { return }
+        #expect(o.cameraMaxResolution == .uhd4K)
+    }
+}
+
+// MARK: - Third-party notices (U3)
+
+@MainActor @Suite struct ThirdPartyNoticesTests {
+    @Test func helpMenuItemOpensTheBundledFile() throws {
+        _ = NSApplication.shared; let menu = MainMenu.build(target: AppDelegate())
+        let help = try #require(menu.items.first { $0.title == "Help" }?.submenu)
+        let item = try #require(help.items.first { $0.title == "Third-Party Notices" })
+        #expect(item.action == #selector(AppDelegate.showThirdPartyNotices))
+        // The resolver finds the file in a bundle that has it and opens exactly that URL.
+        let dir = FileManager.default.temporaryDirectory.appending(path: "notices-\(UUID().uuidString).bundle")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let res = dir.appending(path: "Contents/Resources")
+        try FileManager.default.createDirectory(at: res, withIntermediateDirectories: true)
+        try "Apache-2.0".write(to: res.appending(path: "THIRD_PARTY_NOTICES.txt"), atomically: true, encoding: .utf8)
+        try "<plist version=\"1.0\"><dict/></plist>".write(to: dir.appending(path: "Contents/Info.plist"), atomically: true, encoding: .utf8)
+        let bundle = try #require(Bundle(url: dir))
+        var opened: URL?
+        ThirdPartyNotices.open(bundle: bundle, opener: { opened = $0; return true })
+        #expect(opened?.lastPathComponent == "THIRD_PARTY_NOTICES.txt")
+    }
+}
+
+@MainActor @Suite struct PostRecordingQueueTests {
+    // R3-UI-1: a slow after-recording export must not delay pause/stop of the next recording.
+    @Test func slowPostProcessingDoesNotBlockTheNextRecording() async throws {
+        let log = EventLog()
+        let rec = RecordingController()
+        let settings = AppSettings.shared
+        let old = (settings.playSounds, settings.countdown, settings.openEditorAfterRecording)
+        defer { (settings.playSounds, settings.countdown, settings.openEditorAfterRecording) = old }
+        settings.playSounds = false; settings.countdown = 0; settings.openEditorAfterRecording = true
+        rec.engine = OrderEngine(log: log)
+        rec.deliver = { _ in try? await Task.sleep(for: .seconds(3600)) }   // blocks until the test ends
+        let opts = UIRecordingOptions(target: .display(1), systemAudio: false, microphoneID: nil, cameraID: nil,
+                                      recordKeystrokes: false, maxFPS: 30, outputDirectory: FileManager.default.temporaryDirectory)
+        rec.startSession(opts)
+        for _ in 0..<1500 where rec.phase != .recording { try await Task.sleep(for: .milliseconds(20)) }
+        rec.stop()
+        for _ in 0..<1500 where rec.phase != .idle { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(rec.phase == .idle)
+        rec.startSession(opts)
+        for _ in 0..<1500 where rec.phase != .recording { try await Task.sleep(for: .milliseconds(20)) }
+        rec.pause()
+        // Passes only if pause reaches the session while the previous delivery is still blocked (no wall-clock threshold).
+        for _ in 0..<1500 where !(await log.events.contains("pause")) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(await log.events.contains("pause"), "pause waited behind the previous export")
+        await rec.cancelAndWait()
+    }
+}
+
+// MARK: - Round 3 review fixes (R3-UI-3 … -21)
+
+@MainActor @Suite struct ReviewRound3Tests {
+    private func temp() throws -> URL {
+        let d = FileManager.default.temporaryDirectory.appending(path: "r3-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    // R3-UI-3: the app the user was in comes back when the overlay goes away.
+    @Test func overlayRemembersAndRestoresThePreviousApp() throws {
+        let finder = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first)
+        let (oldFront, oldActivate) = (OverlayFocus.frontmost, OverlayFocus.activate)
+        defer { OverlayFocus.frontmost = oldFront; OverlayFocus.activate = oldActivate; OverlayFocus.restore() }
+        var activated: [String?] = []
+        OverlayFocus.frontmost = { finder }
+        OverlayFocus.activate = { activated.append($0.bundleIdentifier) }
+        OverlayFocus.remember(); OverlayFocus.remember()
+        OverlayFocus.restore(); OverlayFocus.restore()
+        #expect(activated == ["com.apple.finder"])               // once, however often remembered/restored
+        OverlayFocus.frontmost = { NSRunningApplication.current }  // Yapcam in front: nothing to restore
+        OverlayFocus.remember(); OverlayFocus.restore()
+        #expect(activated.count == 1)
+    }
+
+    // R3-UI-7: Quit waits for Stop's finalization.
+    @Test func settleWaitsForStopFinalization() async throws {
+        let log = EventLog()
+        let rec = RecordingController()
+        let s = AppSettings.shared
+        let old = (s.playSounds, s.countdown, s.openEditorAfterRecording)
+        defer { (s.playSounds, s.countdown, s.openEditorAfterRecording) = old }
+        s.playSounds = false; s.countdown = 0; s.openEditorAfterRecording = false
+        rec.engine = OrderEngine(log: log, stopDelayMs: 300)
+        rec.startSession(UIRecordingOptions(target: .display(1), systemAudio: false, microphoneID: nil, cameraID: nil,
+                                            recordKeystrokes: false, maxFPS: 30, outputDirectory: FileManager.default.temporaryDirectory))
+        for _ in 0..<1500 where rec.phase != .recording { try await Task.sleep(for: .milliseconds(20)) }
+        rec.stop()
+        #expect(rec.phase == .finishing)
+        await rec.settle()
+        #expect(await log.events.contains("stop-end"))
+        #expect(rec.phase == .idle)
+    }
+
+    // R3-UI-8: a project created by the UI starts from the default preset.
+    @Test func newProjectStartsFromDefaultPreset() throws {
+        try withIsolatedPresets {
+            let dir = try temp(); defer { try? FileManager.default.removeItem(at: dir) }
+            let fixture = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures/synthetic/basic.yapcam")
+            let source = dir.appending(path: "S.yapcam"), target = dir.appending(path: "T.yapcam")
+            try FileManager.default.copyItem(at: fixture, to: source)
+            try FileManager.default.copyItem(at: fixture, to: target)
+            let sp = try Project.create(package: source)
+            try sp.apply(.set(path: "canvas.padding", value: .number(0.31)))
+            _ = try PresetStore.save(sp, as: "Look")
+            EditorPresets.currentStore.defaultName = "Look"
+            let p = try ProjectActions.openOrCreateProject(target)
+            let json = try String(data: p.toJSON(), encoding: .utf8) ?? ""
+            #expect(json.contains("0.31"))
+        }
+    }
+
+    // R3-UI-11: a failed copy never costs the user the existing file; a good one replaces it.
+    @Test func saveReplacesAtomically() throws {
+        let dir = try temp(); defer { try? FileManager.default.removeItem(at: dir) }
+        let dest = dir.appending(path: "talk.mp4")
+        try "original".write(to: dest, atomically: true, encoding: .utf8)
+        #expect(throws: (any Error).self) { try QuickExport.replaceFile(at: dest, with: dir.appending(path: "missing.mp4")) }
+        #expect(try String(contentsOf: dest, encoding: .utf8) == "original")
+        let src = dir.appending(path: "new.mp4"); try "fresh".write(to: src, atomically: true, encoding: .utf8)
+        try QuickExport.replaceFile(at: dest, with: src)
+        #expect(try String(contentsOf: dest, encoding: .utf8) == "fresh")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".tmp") }.isEmpty)
+    }
+
+    // R3-UI-15: auto-repeat of a held Return does not skip the countdown.
+    @Test func heldReturnDoesNotSkipTheCountdown() throws {
+        _ = NSApplication.shared
+        let panel = ReadyPanel()
+        var returns = 0
+        panel.onReturn = { returns += 1 }
+        func key(repeat r: Bool) -> NSEvent? {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                             characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: r, keyCode: 36)
+        }
+        panel.keyDown(with: try #require(key(repeat: false)))
+        panel.keyDown(with: try #require(key(repeat: true)))
+        #expect(returns == 1)
+    }
+
+    // R3-UI-16: a chosen display that is gone is an error, not the main display.
+    @Test func missingChosenDisplayFailsVisibly() {
+        let s = AppSettings.shared
+        let old = (s.sourceMode, s.displayID); defer { (s.sourceMode, s.displayID) = old }
+        s.sourceMode = .display; s.displayID = 987_654
+        do { _ = try RecordingController.shared.makeOptions(); Issue.record("must not fall back to the main display") }
+        catch { #expect(UserMessage.describe(error).contains("not connected")) }
+    }
+
+    // R3-UI-17: an area clipped below the minimum does not record.
+    @Test func clippedAreaBelowMinimumDoesNotRecord() {
+        let s = AppSettings.shared
+        let old = (s.sourceMode, s.areaRect, s.areaDisplayID); defer { (s.sourceMode, s.areaRect, s.areaDisplayID) = old }
+        guard let d = Displays.resolve(0) else { return }
+        s.sourceMode = .area; s.areaDisplayID = d.id
+        s.areaRect = CGRect(x: d.frame.width - 120, y: 10, width: 400, height: 300)   // only 120 pt remain on the display
+        do { _ = try RecordingController.shared.makeOptions(); Issue.record("120 pt wide must not record") }
+        catch { #expect(UserMessage.describe(error).contains("150")) }
+    }
+
+    // R3-UI-18: old quick-export runs are pruned, new ones are kept.
+    @Test func cachePruneRemovesOnlyOldRuns() throws {
+        let dir = try temp(); defer { try? FileManager.default.removeItem(at: dir) }
+        let old = dir.appending(path: "old", directoryHint: .isDirectory), new = dir.appending(path: "new", directoryHint: .isDirectory)
+        for d in [old, new] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-30 * 24 * 3600)], ofItemAtPath: old.path)
+        QuickExport.pruneCache(in: dir)
+        #expect(!FileManager.default.fileExists(atPath: old.path) && FileManager.default.fileExists(atPath: new.path))
+    }
+
+    // R3-UI-20: a recording the engine ended keeps its markers and notes.
+    @Test func salvageKeepsMarkersAndNotes() throws {
+        let dir = try temp(); defer { try? FileManager.default.removeItem(at: dir) }
+        let pkg = dir.appending(path: "X.yapcam", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: pkg.appending(path: "recording"), withIntermediateDirectories: true)
+        PostRecording.salvage(package: pkg, notes: "say hello", markers: [5, 9])
+        #expect(try String(contentsOf: pkg.appending(path: "recording/notes.txt"), encoding: .utf8) == "say hello")
+        #expect(FileManager.default.fileExists(atPath: pkg.appending(path: "recording/markers.json").path))
+    }
+}
+
+// The area overlay is a shared singleton; this lives in the serialized snapshot suite so it never overlaps its rendering.
+extension UISmokeTests {
+    // R3-UI-6: Start/Stop while an area overlay is open records what the overlay shows.
+    @Test func startShortcutWhileAreaOverlayIsOpenCommitsTheOverlay() throws {
+        guard let screen = NSScreen.main else { return }
+        var result: CGRect?? = .none
+        AreaSelector.shared.begin(on: screen, initial: CGRect(x: 100, y: 100, width: 400, height: 300)) { result = .some($0) }
+        defer { AreaSelector.shared.cancelForTesting() }
+        RecordingController().begin()
+        #expect(AreaSelector.shared.isActive == false)
+        #expect(result == .some(CGRect(x: 100, y: 100, width: 400, height: 300)))
+    }
+
+}
+
+
+// MARK: - Per-app system audio (GAP-CAP-1)
+
+@MainActor @Suite struct SystemAudioChoiceTests {
+    private func store() -> UserDefaults {
+        let name = "yapcam.test.audio.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!; d.removePersistentDomain(forName: name); return d
+    }
+
+    @Test func existingUsersKeepAllAppsWhileTheirToggleIsOn() {
+        let d = store()
+        d.set(true, forKey: "systemAudio")      // what versions before this one stored
+        #expect(AppSettings(store: d).systemAudioChoice == .all)
+        d.set(false, forKey: "systemAudio")
+        #expect(AppSettings(store: d).systemAudioChoice == .off)
+        #expect(AppSettings(store: store()).systemAudioChoice == .all)      // default unchanged: on, all apps
+    }
+
+    @Test func selectedAppsPersistByBundleID() {
+        let d = store()
+        let s = AppSettings(store: d)
+        s.systemAudioChoice = .selected
+        s.setApp("com.apple.Safari", selected: true); s.setApp("com.apple.Music", selected: true)
+        s.setApp("com.apple.Safari", selected: false)
+        let again = AppSettings(store: d)
+        #expect(again.systemAudioChoice == .selected)
+        #expect(again.systemAudioApps == ["com.apple.Music"])
+        again.systemAudioChoice = .off
+        #expect(AppSettings(store: d).systemAudioChoice == .off)
+        #expect(AppSettings(store: d).systemAudioApps == ["com.apple.Music"])       // the list survives switching away
+    }
+
+    @Test func choiceIsForwardedToTheCaptureSelection() {
+        let s = AppSettings(store: store())
+        func opts() -> UIRecordingOptions {
+            UIRecordingOptions(target: .display(1), systemAudio: s.systemAudio, systemAudioApps: s.systemAudioAppsForRecording,
+                               microphoneID: nil, cameraID: nil, recordKeystrokes: false, maxFPS: 30, outputDirectory: URL(fileURLWithPath: "/tmp"))
+        }
+        s.systemAudioChoice = .off
+        #expect(LiveEngine.selection(for: opts()) == .off)
+        s.systemAudioChoice = .all
+        #expect(LiveEngine.selection(for: opts()) == .allApplications)
+        s.systemAudioChoice = .selected; s.systemAudioApps = ["a.b", "c.d"]
+        #expect(LiveEngine.selection(for: opts()) == .applications(bundleIDs: ["a.b", "c.d"]))
+        s.systemAudioChoice = .selected; s.systemAudioApps = []
+        #expect(LiveEngine.selection(for: opts()) == .applications(bundleIDs: []))     // never widened to all apps
+    }
+
+    @Test func checklistListsInjectedAppsAndKeepsClosedSelections() async {
+        let m = AudioAppsModel()
+        m.load = { [CaptureApplication(bundleID: "com.a", name: "Alpha"), CaptureApplication(bundleID: "com.b", name: "Beta")] }
+        await m.refresh()
+        #expect(m.rows(selected: [], search: "").map(\.bundleID) == ["com.a", "com.b"])
+        #expect(m.rows(selected: ["com.gone"], search: "").map(\.bundleID) == ["com.a", "com.b", "com.gone"])
+        #expect(m.rows(selected: [], search: "bet").map(\.bundleID) == ["com.b"])
+    }
+}
+
+// MARK: - Pre-flight prompts (GAP-CAP-6)
+
+@MainActor @Suite struct PreflightPromptTests {
+    private func issue(_ k: PreflightIssue.Kind, _ p: AppPermission? = nil) -> PreflightIssue { PreflightIssue(kind: k, message: "m", permission: p) }
+
+    @Test func noConditionNeverAsks() {
+        var asked = 0
+        let o = PreflightFlow.resolve([], systemAudioApps: ["x"]) { _, _ in asked += 1; return .cancel }
+        #expect(asked == 0 && o == .start(systemAudioApps: ["x"]))
+    }
+
+    @Test func everyConditionOffersItsChoices() {
+        #expect(PreflightFlow.choices(for: issue(.cameraWithoutMicrophone)) == [.continue, .chooseDevice, .cancel])
+        #expect(PreflightFlow.choices(for: issue(.cameraMissing)) == [.continue, .chooseDevice, .cancel])
+        #expect(PreflightFlow.choices(for: issue(.microphoneMissing)) == [.continue, .chooseDevice, .cancel])
+        #expect(PreflightFlow.choices(for: issue(.microphoneLidClosed)) == [.continue, .chooseDevice, .cancel])
+        #expect(PreflightFlow.choices(for: issue(.permissionRequired, .microphone)) == [.openSettings(.microphone), .continue, .cancel])
+        #expect(PreflightFlow.choices(for: issue(.permissionRequired, .screen)) == [.openSettings(.screen), .cancel])   // nothing to record without it
+        #expect(PreflightFlow.choices(for: issue(.applicationAudioUnavailable)) == [.chooseDevice, .recordAllAppAudio, .cancel])
+        #expect(PreflightFlow.choices(for: issue(.windowResizePermission)) == [.openSettings(.accessibility), .continue, .cancel])
+        for k in [PreflightIssue.Kind.cameraWithoutMicrophone, .cameraMissing, .microphoneMissing, .microphoneLidClosed, .permissionRequired, .applicationAudioUnavailable, .windowResizePermission] {
+            #expect(!PreflightFlow.title(for: issue(k)).isEmpty)
+        }
+    }
+
+    @Test func answersLeadWhereTheyShould() {
+        func run(_ i: PreflightIssue, _ answer: PreflightChoice) -> PreflightOutcome {
+            PreflightFlow.resolve([i], systemAudioApps: ["x"]) { _, _ in answer }
+        }
+        #expect(run(issue(.cameraWithoutMicrophone), .continue) == .start(systemAudioApps: ["x"]))
+        #expect(run(issue(.cameraWithoutMicrophone), .chooseDevice) == .chooseDevice)
+        #expect(run(issue(.microphoneLidClosed), .cancel) == .cancel)
+        #expect(run(issue(.permissionRequired, .camera), .openSettings(.camera)) == .openSettings(.camera))
+        #expect(run(issue(.applicationAudioUnavailable), .recordAllAppAudio) == .start(systemAudioApps: nil))
+        #expect(run(issue(.cameraMissing), .recordAllAppAudio) == .cancel)      // an answer the prompt did not offer cancels
+    }
+
+    @Test func severalConditionsAreAskedInOrderAndCancelStopsTheRest() {
+        var seen: [PreflightIssue.Kind] = []
+        let o = PreflightFlow.resolve([issue(.cameraMissing), issue(.microphoneLidClosed), issue(.cameraWithoutMicrophone)], systemAudioApps: nil) { i, _ in
+            seen.append(i.kind); return seen.count == 2 ? .cancel : .continue
+        }
+        #expect(seen == [.cameraMissing, .microphoneLidClosed] && o == .cancel)
+    }
+
+    @Test func controllerAsksBeforeTheRecordingStartsAndHonoursCancel() async throws {
+        let log = EventLog()
+        let rec = RecordingController()
+        let settings = AppSettings.shared
+        let old = settings.countdown, oldSounds = settings.playSounds
+        defer { settings.countdown = old; settings.playSounds = oldSounds }
+        settings.countdown = 0; settings.playSounds = false
+        var engine = OrderEngine(log: log)
+        engine.issues = [issue(.cameraWithoutMicrophone)]
+        rec.engine = engine
+        let opts = UIRecordingOptions(target: .display(1), systemAudio: false, microphoneID: nil, cameraID: nil,
+                                      recordKeystrokes: false, maxFPS: 30, outputDirectory: FileManager.default.temporaryDirectory)
+        var prompts: [PreflightIssue.Kind] = []
+        rec.askPreflight = { i, _ in prompts.append(i.kind); return .cancel }
+        rec.preflightThenStart(opts)
+        for _ in 0..<500 where rec.preflighting { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(prompts == [.cameraWithoutMicrophone] && rec.phase == .idle)
+        #expect(await log.events.isEmpty)               // nothing was captured
+
+        rec.askPreflight = { i, _ in prompts.append(i.kind); return .continue }
+        rec.preflightThenStart(opts)
+        for _ in 0..<1500 where rec.phase != .recording { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(rec.phase == .recording && prompts.count == 2)
+        await rec.cancelAndWait()
+    }
+
+    @Test func controllerRoutesChooseDeviceAndPermissionAnswers() async throws {
+        let rec = RecordingController()
+        var engine = OrderEngine(log: EventLog())
+        engine.issues = [issue(.microphoneMissing)]
+        rec.engine = engine
+        var routed: [PreflightOutcome] = []
+        rec.routePreflight = { routed.append($0) }
+        rec.askPreflight = { _, _ in .chooseDevice }
+        rec.preflightThenStart(UIRecordingOptions(target: .display(1), systemAudio: false, microphoneID: nil, cameraID: nil,
+                                                  recordKeystrokes: false, maxFPS: 30, outputDirectory: FileManager.default.temporaryDirectory))
+        for _ in 0..<500 where routed.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(routed == [.chooseDevice] && rec.phase == .idle)
+    }
+
+    @Test func noIssuesStartsWithoutAnyPrompt() async throws {
+        let rec = RecordingController()
+        let settings = AppSettings.shared
+        let old = settings.countdown, oldSounds = settings.playSounds
+        defer { settings.countdown = old; settings.playSounds = oldSounds }
+        settings.countdown = 0; settings.playSounds = false
+        rec.engine = OrderEngine(log: EventLog())
+        var asked = 0
+        rec.askPreflight = { _, _ in asked += 1; return .cancel }
+        rec.preflightThenStart(UIRecordingOptions(target: .display(1), systemAudio: false, microphoneID: nil, cameraID: nil,
+                                                  recordKeystrokes: false, maxFPS: 30, outputDirectory: FileManager.default.temporaryDirectory))
+        for _ in 0..<1500 where rec.phase != .recording { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(rec.phase == .recording && asked == 0)
+        await rec.cancelAndWait()
+    }
+}
+
+// MARK: - Transcription options (AUD-10)
+
+@Suite struct TranscriptionWiringTests {
+    private actor Seen { private var items: [String] = []; private var terms: [[String]] = []
+        func add(_ l: String, _ k: [String]) { items.append(l); terms.append(k) }
+        func langs() -> [String] { items }; func keyterms() -> [[String]] { terms } }
+
+    @Test func keytermsAndChosenLanguageReachTheTranscriber() async throws {
+        let seen = Seen()
+        let run: TranscriptionWiring.Transcribe = { _, l, k in await seen.add(l, k); return Data("{}".utf8) }
+        _ = try await TranscriptionWiring.transcribe(package: URL(fileURLWithPath: "/p"),
+            options: TranscriptionOptions(keyterms: ["Yapcam", " Kilian ", "", "yapcam"], language: "de-DE"), using: run)
+        #expect(await seen.langs() == ["de-DE"])
+        #expect(await seen.keyterms() == [["Yapcam", "Kilian"]])
+    }
+
+    @Test func autoUsesTheSystemLanguage() async throws {
+        let seen = Seen()
+        let run: TranscriptionWiring.Transcribe = { _, l, k in await seen.add(l, k); return Data() }
+        _ = try await TranscriptionWiring.transcribe(package: URL(fileURLWithPath: "/p"), options: TranscriptionOptions(), using: run, system: "fr_FR")
+        #expect(await seen.langs() == ["fr_FR"])
+    }
+
+    @Test func languageListIsSortedAndDeduplicated() {
+        let l = TranscriptionWiring.languages(from: [Locale(identifier: "en-US"), Locale(identifier: "de-DE"), Locale(identifier: "en-US")], display: Locale(identifier: "en_US"))
+        #expect(l.map(\.id) == ["en-US", "de-DE"] && l[1].name.contains("German"))
+    }
+
+    @Test @MainActor func theAppSetsBothHooks() {
+        let saved = (EditorWindows.transcriber, EditorWindows.transcriberWithOptions, EditorWindows.languageProvider)
+        defer { (EditorWindows.transcriber, EditorWindows.transcriberWithOptions, EditorWindows.languageProvider) = saved }
+        EditorWindows.transcriberWithOptions = nil; EditorWindows.languageProvider = nil
+        AppDelegate().installTranscriber()
+        #expect(EditorWindows.transcriberWithOptions != nil && EditorWindows.languageProvider != nil)
+        let list = EditorWindows.languageProvider?() ?? []
+        #expect(list.contains { $0.id.hasPrefix("en") })
+    }
+}
+
+
+// MARK: - Settings partials (GAP-UI-6 / UI-10 / RND-9)
+
+@MainActor @Suite struct SettingsPartialsTests {
+    private func store() -> UserDefaults {
+        let name = "yapcam.test.partials.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!; d.removePersistentDomain(forName: name); return d
+    }
+
+    private func package(_ dir: URL, _ name: String) throws -> URL {
+        let fixture = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures/synthetic/basic.yapcam")
+        let url = dir.appending(path: name, directoryHint: .isDirectory)
+        try FileManager.default.copyItem(at: fixture, to: url)
+        return url
+    }
+
+    @Test func customAspectRatioRules() {
+        #expect(AreaAspect.ratio(width: 5, height: 4) == 1.25)
+        #expect(AreaAspect.ratio(width: 0, height: 4) == nil)
+        #expect(AreaAspect.ratio(width: 100, height: 1) == nil)      // beyond 20:1
+        #expect(AreaAspect.ratio(width: .nan, height: 1) == nil)
+        let r = AreaAspect.fit(CGRect(x: 100, y: 100, width: 400, height: 400), ratio: 2.5, in: CGSize(width: 1000, height: 600))
+        #expect(abs(r.width / r.height - 2.5) < 0.001 && r.width == 400 && CGRect(x: 0, y: 0, width: 1000, height: 600).contains(r))
+        let tall = AreaAspect.fit(CGRect(x: 0, y: 0, width: 900, height: 100), ratio: 0.1, in: CGSize(width: 1000, height: 600))
+        #expect(tall.height <= 600 && abs(tall.width / tall.height - 0.1) < 0.001)
+    }
+
+    @Test func newSettingsDefaultAndPersist() {
+        let d = store()
+        let s = AppSettings(store: d)
+        #expect(!s.reuseLastProjectSettings && !s.experimentalVariableFrameRate && s.presetsDirectory == nil)
+        #expect(s.areaCustomRatioW == 16 && s.areaCustomRatioH == 10)
+        s.reuseLastProjectSettings = true; s.experimentalVariableFrameRate = true
+        s.presetsDirectory = URL(filePath: "/tmp/yp-presets", directoryHint: .isDirectory)
+        s.areaCustomRatioW = 5; s.areaCustomRatioH = 4
+        let again = AppSettings(store: d)
+        #expect(again.reuseLastProjectSettings && again.experimentalVariableFrameRate)
+        #expect(again.presetsDirectory?.path == "/tmp/yp-presets" && again.areaCustomRatioW == 5 && again.areaCustomRatioH == 4)
+        again.presetsDirectory = nil
+        #expect(AppSettings(store: d).presetsDirectory == nil)
+    }
+
+    @Test func presetsFolderIsAppliedToTheEditor() {
+        let saved = EditorPresets.globalDirectory
+        defer { EditorPresets.globalDirectory = saved }
+        let dir = URL(filePath: "/tmp/yp-presets-x", directoryHint: .isDirectory)
+        PresetsFolder.apply(dir)
+        #expect(EditorPresets.globalDirectory == dir)
+        PresetsFolder.apply(nil)
+        #expect(EditorPresets.globalDirectory == nil)
+    }
+
+    @Test func quickExportHonoursTheVariableFrameRateToggle() {
+        #expect(QuickExport.quickExportSettings(variableFrameRate: false).variableFrameRate == false)
+        #expect(QuickExport.quickExportSettings(variableFrameRate: true).variableFrameRate == true)
+    }
+
+    @Test func reuseLastProjectCopiesTheMostRecentLook() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "yp-reuse-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = try package(dir, "A.yapcam")
+        let pa = try Project.create(package: a)
+        try pa.apply(.set(path: "canvas.padding", value: .number(0.37)))
+        try pa.save()
+        let b = try package(dir, "B.yapcam")
+        let pb = try Project.create(package: b)
+        #expect(ProjectActions.lastProject(excluding: b, in: dir)?.lastPathComponent == "A.yapcam")
+        ProjectActions.applyInitialLook(to: pb, package: b, reuseLast: true, in: dir)
+        func padding(_ p: Project) -> Double? {
+            let snap = try? p.snapshot()
+            guard let data = try? snap?.toJSON(), let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            return ((j["canvas"] as? [String: Any])?["padding"] as? NSNumber)?.doubleValue
+        }
+        #expect(abs((padding(pb) ?? 0) - 0.37) < 0.001)
+        // Off: nothing is copied.
+        let c = try package(dir, "C.yapcam")
+        let pc = try Project.create(package: c)
+        ProjectActions.applyInitialLook(to: pc, package: c, reuseLast: false, in: dir)
+        #expect(abs((padding(pc) ?? 0) - 0.37) > 0.001)
+    }
+
+    @Test func reuseWithNoEarlierProjectFallsBackQuietly() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "yp-reuse-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let only = try package(dir, "Only.yapcam")
+        let p = try Project.create(package: only)
+        #expect(ProjectActions.lastProject(excluding: only, in: dir) == nil)
+        ProjectActions.applyInitialLook(to: p, package: only, reuseLast: true, in: dir)     // must not throw or crash
     }
 }

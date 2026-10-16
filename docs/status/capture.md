@@ -1,3 +1,6 @@
+READY RC0.9.0 capture freeze / HEADdfcbc9e source matches mainddfd9d4 / signed debug f8a4770 speech tool, M4 macOS26.3 / Lead native F14 artifacts reviewed: objective DSP pass; no unfinished capture code; open acceptance/limitations below
+READY dd39be4 F13 verified by Lead on a7d1526 (signed debug, M4): full-file EN/DE speech; weak filler recall measured; F14 owned by render
+READY 9b0cadc capture LOCAL implementation backlog empty; consumer wiring and native acceptance remain external
 READY 9b0cadc CAP-2/M3 camera sample failure hardening; 136 capture tests + Rust + signed build pass; native gates remain
 READY 9b0cadc CAP-1 per-app system audio + CAP-2 webcam resolution caps; capture tests/signed build pass; full-suite host gate
 READY 9b0cadc CAP-3 durable recording markers + CAP-6 preflight API; signed build/capture tests pass; UI/native gates
@@ -14,12 +17,428 @@ READY 63f4abb package 3 scale/multi-display geometry; math tests pass
 
 # capture status
 
+## RC0.9.0 freeze handoff (2026-10-16)
+
+Capture stops at the requested code freeze; no new scope, defaults or contracts.
+Worktree **dfcbc9e** is clean before this documentation update. Capture source/tests
+match main **ddfd9d4**, with no unfinished capture implementation or uncommitted
+code to defer. Latest speech build is the strictly verified **f8a4770 signed debug**
+tool, Mac mini M4 / arm64 macOS26.3. No new app launch or code/test change during
+this freeze handoff; documentation whitespace check passes. Lead checkpoint of
+this status remains required because sandbox Git metadata writes are denied.
+
+**Completed native F14 evidence:** Lead's retained `capture-f14/metrics.json` and
+per-language `outcomes.json` now exist. Default Voice DSP improves SI-SDR from
+10.00dB input to **15.68dB English / 15.47dB German**. Noise-only final-second
+reduction is **34.03 / 29.97dB**; output loudness **-16.13 / -16.10 LUFS**, sample
+peak **-1dBFS**, zero clipped samples, original sample counts preserved. These
+objective checks pass on the generated speech files; pumping/timbre listening is
+still pending. Native word/pause/candidate-filler cut mapping passes; that does
+not establish good filler recognition. Apple offline isolation remains explicitly
+unavailable on this host, with built-in DSP alternatives offered.
+
+**Open for RC notes (capture/speech acceptance):**
+
+- Automatic filler removal is weak: native labeled hesitation recall **0/3** per
+  language; German's one candidate is a grammatical word. Editor owns contextual
+  false-positive handling. Do not claim reliable automatic cleanup.
+- Speech sentence-boundary medians **45–70ms**, outliers up to **810ms**; interior
+  word timing has no independent alignment ground truth. No universal ±200ms claim.
+- Speech quality listening, offline/network-disabled acceptance and missing-model
+  host acceptance remain open. On-device request enforcement and typed errors have
+  deterministic coverage; they do not certify every host/model configuration.
+- Real microphone/camera/USB device, Retina and multi-display capture remain
+  **untested (no hardware)**; injected failure and geometry tests do not replace them.
+
+**Open-medium, render-owned (Lead's freeze report; not measured by capture):**
+
+- **F17**, main **b1859a4**, native **release**, M4/macOS26.3 synthetic4K60 random
+  scrub: **p95 232ms**, improved from466ms; **p50 149ms**. Remains open-medium.
+- **F18**, same reported native release benchmark: synthetic4K export **0.98x
+  realtime**. Remains open-medium. These render-pipeline measurements are not
+  editor interaction tests. Lead/render should carry both into RC notes.
+
+## F14 fresh signed native speech handoff (historical preparation, 2026-10-16)
+
+**Prepared and subsequently run by Lead; objective results above.** Built from the exact clean **f8a4770** source
+snapshot, including render's new `SpeechNoiseReduction.swift`, on Mac mini M4,
+arm64 macOS26.3 / Swift6.3.3. Rust release archive rebuilt; all Swift modules and
+the speech harness rebuilt in **debug**, without skip-build or reused object
+files. App strict signature verification passes: **Yapcam Dev Signing**,
+**mov.yapcam.Yapcam**. No app launched by capture; native F14 SI-SDR and pause-noise
+results are recorded above; listening acceptance remains pending Lead.
+
+App: `~/Movies/Yapcam/QA/speech/capture-f14-tool/Yapcam.app`.
+Fresh fixtures: `~/Movies/Yapcam/QA/speech/capture-f14`, prepared with
+`prepare_speech_rerun.py` from `capture-round3`. Each language contains only the
+five original inputs, verified byte-identical: clean/noisy/noise WAVs, screen MOV,
+ground truth. Previous outputs preserved. No recordings committed.
+
+Original host command (already run; do not reuse the populated output directory):
+
+```sh
+zsh "$HOME/yapcam-team/capture/Tests/YapcamCaptureTests/Tools/launch_speech.zsh" "$HOME/Movies/Yapcam/QA/speech/capture-f14-tool/Yapcam.app" "$HOME/Movies/Yapcam/QA/speech/capture-f14"
+```
+
+Its launcher atomically owns the QA app lock, refuses other running app instances, and uses
+`open -n -W` through LaunchServices. Speech permission is already granted; no
+permission-request flag needed. After it finishes, measure with:
+
+```sh
+python3 -B "$HOME/yapcam-team/capture/Tests/YapcamCaptureTests/Tools/speech_metrics.py" "$HOME/Movies/Yapcam/QA/speech/capture-f14"
+```
+
+This harness produces **default Voice** DSP (`dsp.caf`) for both languages,
+alongside transcription/edit checks and the optional Apple isolation attempt;
+it does not run all three DSP presets. Compare `metrics.json` against the retained
+F13 baseline: SI-SDR should not fall below input and final noise-only second should
+be reduced at least10dB. Render's separate all-preset objective checks are recorded
+in its status; these do not substitute for Lead's native rerun/listening.
+
+Provenance: adjacent `capture-f14-tool/build-provenance.json` records full commit,
+source SHA256s, configuration, environment and executable SHA256
+`6b9871bbf1e938c6b75462c222ae2874c0d378e7173435ee9b2c09c2be60ca0d`.
+Hashes verified against Git blobs at f8a4770. Build log:
+`/tmp/yapcam-capture-f14-build.log`. Both capture-owned temporary build directories
+were listed and removed by cleanup traps after successful signing.
+
+**Historical rebase handoff at preparation:** `git rebase main` failed creating
+`rebase-merge` (sandbox metadata permission). Worktree HEAD was **1a590ae**; no source changes made to
+other teams' files. To avoid a stale DSP binary, built via read-only `git archive`
+of f8a4770 into the disposable capture-owned directory. Lead should checkpoint this
+status and rebase the worktree; the prepared app already contains f8a4770.
+Lead subsequently checkpointed the handoff as **38a5ca7** and advanced this worktree
+to **dfcbc9e**; no f8a4770 rebase request remains outstanding.
+
+## Round 3 speech verification (2026-10-16)
+
+### F13 native verification complete
+
+Fix commit **dd39be4**, now integrated; current HEAD/main **a7d1526**. Native
+verification by **Lead**, signed **debug** speech harness, Mac mini M4 host, Speech
+permission granted, on-device recognition, generated English/German clean and
+10 dB SNR noisy files. This verifies file processing; microphone capture remains
+untested (no hardware), and this is not a user-interaction test. No app launched
+by capture. Lead's retained `capture-f13/metrics.json` and `outcomes.json` confirm:
+
+| Language/input | Recognized tokens / reference | WER | Sentence-boundary median / max | Boundary coverage |
+|---|---|---|---|---|
+| en-US clean | 154 / 162 | 9.26% | 70 / 120 ms | 21 / 24 |
+| en-US noisy | 156 / 162 | 9.88% | 45 / 810 ms | 20 / 24 |
+| de-DE clean | 163 / 163 | 8.59% | 50 / 790 ms | 20 / 24 |
+| de-DE noisy | 163 / 163 | 8.59% | 60 / 790 ms | 20 / 24 |
+
+**F13 truncation is verified fixed by Lead.** Counts are lexical tokens; 163/163
+is not 100% accuracy (substitutions/deletions/insertions remain). Timing truth is
+10 ms sentence PCM activity bounds, scored on matched first/last words. Interior
+word timing is not independently aligned; outliers to 810 ms mean a blanket
+±200 ms word-timing guarantee is not established.
+
+**Measured filler limitation:** the shared dictionary finds 0 / 3 candidates in
+English and 1 / 3 in German, clean and noisy. Alignment finds **0 / 3 actual labeled
+hesitations** in each language. German's one candidate is the grammatical **um**
+in **um halb zehn**, not an inserted äh/ähm. Thus the summary "0–1 of 3" is an
+upper bound on candidates, not verified true filler recall. Apple on-device Speech
+omits the intended hesitations here; filler removal is weak even though cut mapping
+works. Do not claim reliable automatic filler cleanup. Editor's locale/context
+false-positive request remains open.
+
+Native actual transcript editing path also passes: word cuts, candidate-filler cuts
+and pause tightening preserve the expected source ranges. English pause cuts: 9
+clean / 8 noisy; German: 6 / 8. Candidate removal being mechanically correct does
+not establish good filler detection. Native AU failure presents the explicit DSP
+alternative message as intended. **F14 DSP quality is assigned to render**; its
+baseline noise/loudness metrics below remain failing evidence, not F13 acceptance.
+
+Root cause in capture: request disabled interim results and discarded every
+non-final callback. A final tail-only hypothesis replaced the request's complete
+history. The fix enables interim results and merges timed hypotheses per window:
+retain the earlier nonoverlapping prefix; replace a revised suffix; publish the
+merged history only when final. Each window owns its recognizer/history, preventing
+cross-window state/cancellation reuse. Existing midpoint ownership deduplicates
+window overlap. Feed Speech independent PCM packets <=4096 frames, preserving all
+channels/frames rather than one 45-second packet. No public signature or transcript
+schema changes; requests remain on-device-only.
+
+Verification of final source: full capture **150 reported tests / 6 suites, 7 native
+opt-in skips, zero failures, 18.107 s**. Includes injected multi-result recognizer
+with interim utterances / final-only-last, cumulative corrections, tail revisions,
+two-window ownership (words at 1/20/44.6/54/64 s), and byte-exact interleaved/planar
+stereo packet tests. Simulated hour / 100 crash trials pass. Python **7 tests**
+pass. Rust **104 pass / 1 ignored**. Canonical **release** app build and strict
+signature verification pass (Yapcam Dev Signing); new **debug** F13 speech harness
+also builds/signs/verifies. No app launched by capture. Logs:
+`/tmp/yapcam-capture-f13-{full-tests,app,rust,harness-build}.log`.
+
+Lead completed the native run in `~/Movies/Yapcam/QA/speech/capture-f13` using
+`~/Movies/Yapcam/QA/speech/capture-f13-tool/Yapcam.app`. Reports and media remain
+outside Git; original baseline and rerun inputs are preserved. The guarded
+LaunchServices and metrics commands in the test README reproduce this procedure;
+use a fresh input-only destination for any additional run. No F13 rerun is requested.
+
+#### Measured failing native baseline (before fix)
+
+Capture measured Lead's retained native outputs with the deterministic tools.
+Timing is matched first/last sentence-word residual (10 ms PCM activity truth), not
+interior-word forced alignment. Sparse coverage makes these timing values unsuitable
+as a full-file timing pass. WER ignores case/punctuation only. SF segments can contain
+multiple lexical tokens, so token counts differ from native segment counts.
+
+| Language/input | WER | Recognized tokens / reference | Timing median / max | Boundary coverage |
+|---|---|---|---|---|
+| en-US clean | 89.51% | 17 / 162 | 45 / 50 ms | 2 / 24 |
+| en-US noisy | 89.51% | 18 / 162 (13 SF segments) | 45 / 50 ms | 2 / 24 |
+| de-DE clean | 77.91% | 40 / 163 (38 SF segments) | 50 / 790 ms | 5 / 24 |
+| de-DE noisy | 77.30% | 40 / 163 (38 SF segments) | 70 / 790 ms | 5 / 24 |
+
+All three labeled fillers in each language are missed in this failing baseline.
+Independent FFmpeg metrics for the native harness's **default render DSP** output:
+
+| Language | Input SNR | LUFS input -> output | SI-SDR input -> output | Noise-only final second input -> output | Peak / clipped samples |
+|---|---|---|---|---|---|
+| en-US | 10.000 dB | -18.23 -> -16.15 | 10.002 -> 0.450 dB | -28.361 -> -18.601 dBFS (9.761 dB louder) | -1.000 dBFS / 0 |
+| de-DE | 10.000 dB | -21.63 -> -16.29 | 10.002 -> 1.992 dB | -31.854 -> -20.084 dBFS (11.769 dB louder) | -1.000 dBFS / 0 |
+
+Exact frames retained: EN 3,181,440 / DE 3,841,920 at 48 kHz. SI-SDR includes
+intentional filter phase/compression distortion and is not isolated noise power.
+Quiet-tail RMS is measured only after the clean stem proves no speech. Loudness/
+clipping pass alone does not establish enhancement quality; **Lead listening for
+pumping/voice quality and render review remain required**. These are default-chain
+measurements, not separate Noise reduction/Podcast preset measurements. Full JSON:
+`~/Movies/Yapcam/QA/speech/capture-round3/capture-f13-baseline-metrics.json`.
+
+#### AUSoundIsolation -10876 / preset paths
+
+SDK identifies -10876 as **kAudioUnitErr_NoConnection**; maximum-frame failure is
+-10874, format failure -10868. The host AU reports no input connection despite the
+supplied pull callback. Its native offline connection repair is not claimed. Per
+F13's allowed fallback resolution, capture now maps this status to a UI-facing
+**unavailable** message: offline processing cannot run; choose Noise reduction or
+Podcast for built-in processing. It preserves original audio, removes partial
+output and publishes no fake enhancement; regression test passes.
+
+Both actual presets use `SpeechEnhancer.prepareMicrophoneFile` / `SpeechProcessor48k`
+in render (shared preview/export), **not VoiceIsolationService/AUSoundIsolation**:
+
+| Preset | Actual built-in recipe from core/render |
+|---|---|
+| Noise reduction | High-pass 80 Hz; expander threshold -42 dB, reduction 18 dB; compressor ratio 1; loudness normalization off; peak ceiling -1 dBFS |
+| Podcast | High-pass 90 Hz; expander threshold -45 dB, reduction 12 dB; compressor threshold -20 dB, ratio 4; normalize to -16 LUFS; peak ceiling -1 dBFS |
+| Voice | Explicit preset selection disables this DSP; existing original/selected mic source retained |
+
+No automatic switch/fake Apple enhancement was introduced. The default-chain DSP
+numbers above do not certify either preset's denoising quality.
+
+#### Remaining handoffs after F13 verification
+
+- Render: **F14 assigned by Lead**. Review default DSP at the external noisy/dsp.caf files and metric
+  JSON above. Noise-only tail gets louder by 9.761 / 11.769 dB after processing;
+  SI-SDR drops (includes phase/compression). Lead listen; investigate threshold /
+  compression / normalization before claiming noise reduction on 10 dB SNR speech.
+  Capture does not edit render files. Native AU unavailable remains explicit.
+- Editor: `Transcript.swift` uses a shared locale-independent filler dictionary;
+  it classifies German **um** in **um halb zehn** as a filler. Exact static repro:
+  a German caption word `um` makes `EditorModel.isFiller` return true; removing
+  fillers would cut the grammatical preposition. Our generated DE fixture has this
+  in sentence 2; true labeled hesitations are only the three sentence-leading
+  äh/ähm tokens. Add a locale/context regression and avoid this false removal.
+- Lead: F13 native verification is recorded above and in FEATURES AUD-10 by your
+  explicit request. No capture code change or repeated native run is needed here.
+  Keep reliable filler detection, timing outliers and render's F14 quality work
+  distinct from the resolved truncation defect.
+
+### Addendum: keyterms and typed errors
+
+Commit **ef11c61 + follow-up test/docs/tool diff**, **debug**, Mac mini M4 sandbox.
+Lead checkpointed/rebased onto main b9c0b08 during this task. Procedure:
+`zsh Tests/YapcamCaptureTests/Tools/run_speech_policy_tests.zsh` builds **current**
+capture sources into a temporary static library (no SwiftPM lock), then compiles
+and runs the real policy/transcription regression files. Result: **29 reported
+Swift tests / 2 suites, 3 native opt-in skips, zero failures** in 0.033 s after
+compilation. Cleanup trap removed library/module cache/runner. Actual editor/core
+contract also passes when linked against the freshly compiled capture module.
+
+Implemented default-empty keyterms forwarding through every segment and native
+window to contextualStrings. No package schema change, logging, persistence,
+model download, server fallback or permission prompt. Tests prove Unicode/phrases,
+default-empty behavior, independent requests, exact Apple missing-assets mapping,
+locale-vs-model-vs-service distinction, cancellation/no-speech preservation and
+atomic preservation of previous JSON on typed failures. Missing models are inferred
+only from Apple's documented native missing-assets callback, not from a generic
+availability Boolean. Native contextual-bias accuracy remains unmeasured.
+
+### Requests → editor (Round 3 addendum)
+
+The public API is additive; existing callers compile with the default empty array:
+
+```swift
+try await TranscriptionService().transcribe(
+    package: package, localeIdentifier: "de-DE", track: .microphone,
+    keyterms: ["Yapcam", "Clara Weiß"])
+```
+
+Handle `TranscriptionError.unsupportedLocale(String)` for a locale absent from
+Apple's supported set, `TranscriptionError.onDeviceModelNotInstalled(String)` for
+the documented `kLSRErrorDomain` / 102 missing-assets callback, and the retained
+`.onDeviceUnavailable(String)` for unsupported offline capability / transient
+service unavailability. Permission errors remain separate and take priority.
+Localized messages identify the locale. Apple documents the distinct semantics in
+[task errors](https://developer.apple.com/documentation/speech/sfspeechrecognitiontask/error)
+and [offline support](https://developer.apple.com/documentation/speech/sfspeechrecognizer/supportsondevicerecognition).
+
+Editor/UI: forward requested keyterms through the app's transcription closure, and
+present these error categories distinctly; the current closure already propagates
+errors, but the editor module does not directly depend on capture, so typed UI
+mapping can live in the app bridge. Lead: add this signature/error addition to
+SWIFT_API.md. Capture changes no other team's files. Fresh debug signed tool uses
+the new API; native host run remains pending. Test log:
+`/tmp/yapcam-capture-round3-addendum-tests.log`; editor/core log:
+`/tmp/yapcam-capture-round3-addendum-contract.log`.
+
+### Original Round 3 acceptance evidence
+
+Scope for the original results below: commit **37cc463 + initial capture diff** (now
+checkpointed in ef11c61), **debug**,
+Mac mini M4 sandbox, no microphone/camera, generated-file processing only. Main
+b9c0b08 is UI-only; Lead has now rebased capture onto it. The tools and policy
+regressions are ready for Lead to checkpoint; native speech acceptance is BLOCKED.
+
+| Procedure | Result |
+|---|---|
+| `say` Anna / Daniel / Samantha probes, ffmpeg PCM decode | Each exits 0, but writes zero audio frames (4096-byte AIFF header). Generator rejects empty speech. No fake audio substituted. |
+| Native Speech admission probe | Permission denied; actionable error returned in 0.315 ms (de-DE), 0.145 ms (en-US), 0.134 ms (zz-ZZ). No dialog/reset/network fallback. Permission takes priority over locale validation. |
+| Shared on-device request/locale/authorization policy regression tests | PASS. Every production window uses `requiresOnDeviceRecognition=true`; unsupported locale, absent local support, unavailable service, permission denial and request timeout/cancellation are tested. Public API/defaults unchanged. |
+| Focused capture speech/transcription runner | PASS: Swift Testing reports 26 tests / 3 suites, 4 opt-in native tests skipped, zero failures. Existing built bundle run through Xcode's swiftpm-testing-helper with matching framework/library paths. |
+| Measurement regressions | PASS: 4 Python tests for WER alignment/errors, normalization preserving German fillers/numbers, boundary timing coverage and gain-fitted distortion/clipping/length checks. |
+| Actual EditorModel → CoreEditingProject → Rust contract | PASS: exact word deletion/source mapping, 2 fillers removed, 2 pauses tightened; retained ranges checked at start/midpoint/end. Explicit synthetic word times, not recognized speech; no interaction or preview playback claimed. |
+| Broader speech/DSP XCTest selection | PASS: 15 run, 2 native checks skipped, zero failures. Includes independent FFmpeg loudness comparison. Separate editor caption-document test fails with Metal preview unavailable (environment limitation). |
+| Rust core suite | PASS: 104 passed, 1 ignored, zero failures; 12.77 s. |
+| Signed debug measurement app | Prepared outside repo; strict signature verification PASS using Yapcam Dev Signing / mov.yapcam.Yapcam. Never launched. |
+| Full capture suite / main app rebuild | BLOCKED: native writer test run stalls and holds SwiftPM lock; sandbox denies signal to its exact PID. No full-suite green claim. |
+| DE/EN real-file WER, timing median/max, noisy SNR/LUFS, listening, network-disconnected recognition | UNMEASURED: zero-duration `say` output and denied Speech permission. Missing-model/unsupported-locale tests use injected policy conditions, not real installed-pack removal. No mic/camera/USB hardware capture claimed. |
+
+Artifacts/scripts: `Tests/YapcamCaptureTests/Tools/generate_speech.py` writes 162
+English / 163 German reference words, 0.3–2 s pauses, seeded 10 dB SNR stems and
+sentence activity bounds into an external folder; it enforces 60–90 s actual audio.
+`run_speech.zsh` builds the linked debug tool; `launch_speech.zsh` atomically claims
+QA/.app-lock, refuses running apps/unreadable process lists, and launches only via
+LaunchServices. Explicit `--request-speech` is a host authorization action; library
+and normal tests never prompt. Interrupted launch retains the lock for host review.
+
+The tool runs actual capture transcription for clean/noisy tracks, actual editor/core
+edits, render DSP, optional Apple AUSoundIsolation and core PCM silence detection.
+Per-stage failures are retained in outcomes. Measurements: WER S/D/I + filler recall,
+matched first/last-word sentence timing residuals with coverage (10 ms sentence
+bounds; no invented interior-word ground truth), input SNR from retained stems,
+SI-SDR before/after (includes speech distortion), independent FFmpeg LUFS, peaks,
+clipping and exact duration. Pumping/voice quality require Lead's listening check.
+See the capture test README for commands and all measurement limitations.
+
+Logs outside Git: `/tmp/yapcam-capture-round3-{generate,harness,focused-tests,contract-direct,rust,signed-harness,tests,capture-tests}.log`.
+Completed tool/contract temp directories are removed by traps/defers; earlier signed
+harness artifact is listed/checked unused before replacement. The single prepared
+app is intentionally retained for Lead under `~/Movies/Yapcam/QA/speech/capture-round3-tool/Yapcam.app`.
+
+### Requests (Round 3)
+
+1. RESOLVED: Lead stopped the stale capture test/build processes. No additional
+   signals are requested. SwiftPM is free; full capture tests and canonical app
+   build pass, F13 is integrated and capture is rebased onto main a7d1526.
+2. RESOLVED: host fixtures exist, Speech permission is granted, and Lead verified
+   F13 natively. Preserve the native reports; no repeat run requested.
+3. Accuracy/filler/timing limits are measured above. Render owns F14 and listening
+   acceptance; a network-disconnected recognition run remains separate. No network
+   or TCC settings were changed here.
+4. Lead review the shared request-policy refactor before merging. Optionally exclude
+   `Tools` from SwiftPM's test target to silence unhandled-script resource warnings
+   (Package.swift is outside capture ownership). No production dependency was added.
+
 ## Reference gap work (2026-10-15)
-- Follow-up local backlog review: no FEATURES capture row is todo; remaining
-  acceptance needs host Speech/media, real camera/mic/laptop/USB/Retina, UI/core/
-  editor wiring. Lead checkpointed all code/tests as 9b0cadc and rebased onto
-  badc4e4 during this verification; main is an ancestor of HEAD. Only this status
-  follow-up is uncommitted. Git remains read-only; no stash/permission workaround.
+- Latest continuation check: 2026-10-15 22:57 UTC; main 66d4166, local HEAD c86f263
+  (based on 01f05df). Capture source/tests match main; Lead's next rebase is pending.
+  Local Next is empty; no new capture defect or implementation assignment appeared.
+- NEW FULL-SUITE HOST EVIDENCE: QA reran main 97b9d82 outside the sandbox at 21:05:
+  Rust 100 passed / 1 ignored; XCTest 207 run / 10 skipped / zero failures; Swift
+  Testing 501 tests / 99 suites passed. This supersedes the earlier baseline's
+  full-suite sandbox limitations. Optional speech/native-media/hardware acceptance
+  is still separate. These are QA results, not reruns by capture.
+- Main's new controller changes are self-test auto-confirm hooks (F11 support),
+  not capture option/marker forwarding. F13 is an editor autosave-hook wait mismatch
+  and UI-owned. F12 remains UI's intermittent post-recording save finding. Capture
+  sources/contracts/defaults are unchanged; no app launch or tests repeated here.
+- NEW QA HOST EVIDENCE on 97b9d82: start/stop, marker shortcut delivery and pause /
+  resume PASS; 15 shortcuts register with zero refusals. Completed hotkey recording
+  4.72 s, editor front. Marker observation is UI count 0 -> 1, not event persistence.
+  After-recording create/widget/copy/save pass; save export has video+AAC. F11
+  (restart confirmation / overlay script interaction) and F12 (one unreproduced
+  save hang in five runs) are UI-owned. Capture's API contract remains unchanged.
+- Read-only artifact check: no retained recording/markers.json found under the QA
+  recording root, so no package-level marker-persistence result can be claimed.
+  No media changed/deleted, no app launched. Static UI forwarding gap below still
+  exists; successful hotkey delivery does not show a durable capture marker.
+- CAP-3 editor consumer is now DELIVERED (c143346, reflected in main FEATURES):
+  timeline marker flags, snapping/edit points consume Core's mapped marker query.
+  UI's exact live recording path is still missing: RecordingController.addMarker
+  appends elapsed*1e9 and LiveEngine/EngineSession expose no marker method. Existing
+  Project.markers() reads events.jsonl, not the clean-stop UI markers.json. Thus
+  newly recorded hotkey marks still need UI forwarding before end-to-end acceptance;
+  the integrated CAP-3 row should retain that caveat. Capture's API/wire format is
+  ready and unchanged; editor presentation is no longer a missing implementation.
+- UI's hotkey/after-recording hooks are now exercised by QA as above; marker
+  persistence and capture-option isolation remain distinct checks. No unchanged
+  tests rerun here; existing module validation remains current.
+- NEW HOST EVIDENCE from QA's TEST_REPORT (main c1bf553, 19:45): display overlay /
+  Start / Stop yields a complete 12.19 s package; scripted input 47/47, timing
+  0.27–8.67 ms (mean 1.95), position <=0.98 point, 5 paired clicks. Area 800x500,
+  window 1626x1014 with matching manifest, pause 2.17 + 1.85 s all PASS. QA also
+  reports real auto-zoom and export/clipboard/model checks passing. These are QA
+  host runs, not new capture runs here; no new capture failure was reported.
+- F10 is VERIFIED FIXED by QA on 3dd0d3b. Later QA hook results on 97b9d82
+  supersede the old hotkey/after-recording hook blockers; F11/F12 remain UI owned.
+  Selected-app audio isolation, durable
+  marker action forwarding, Speech and hardware-specific acceptance remain open;
+  the successful baseline runs do not close those checks. No app launched here.
+- CAP-3 integration discrepancy in updated main FEATURES: the row now lists only
+  editor presentation as pending, but RecordingController.addMarker still writes
+  elapsed*1e9 into its UI array and EngineSession/LiveEngine expose no capture marker
+  action. The hotkey exists, but never calls RecordingSession.addMarker; therefore
+  it does not produce durable events.jsonl markers for Project.markers(). Keep UI
+  forwarding pending alongside editor presentation, as well as native acceptance.
+  This is a code audit, not a live defect reproduction; files are UI/QA owned.
+- Module APIs and docs/host commands remain ready. No app launch, unchanged tests
+  or denied Git mutation repeated. Only this integration status needs checkpointing.
+- Freeze lifted / integration audit: 2026-10-15 16:40 UTC. Lead reports main f611874
+  integrated and green: 465 Swift + 189 XCTest + 91 Rust. This is Lead's host
+  evidence, not a capture rerun; it supersedes the earlier full-suite integration
+  gate for that baseline, but does not prove optional speech/device/media checks.
+  Local clean HEAD is still 73221c6; Lead handles the Codex rebase. Capture sources
+  and tests have no delta versus f611874, so independent module work remains ready.
+- Main FEATURES now acknowledges CAP-1/2/3/6 capture APIs/tests, keeps CAP-2/5
+  hardware-limited, records CAP-4's keep-30/60 decision and assigns CAP-7 to UI.
+  No new capture-owned implementation gap or QA failure was added. UI/editor first
+  fix preset/test isolation per Lead; the integration requests below follow that.
+- CAP-3 dependency CLOSED in core on main: Project.markers() / TimelineMarker read
+  our events.jsonl marker_id directly and map exact source/segment/timeline ns
+  through cuts, speed changes and repeated source. Rust core/src/markers.rs and
+  Swift ProjectTests' multi-segment marker fixture use the exact capture wire
+  format; Lead's 91-Rust/full-Swift green evidence includes these changes. Core's
+  marker query is delivered; editor presentation and UI forwarding remain open.
+  README now tells consumers to use marker.tlNs for edited timeline positions.
+- Remaining consumer handoff (still present on f611874):
+  * UIRecordingOptions/LiveEngine.Session need systemAudioSelection and
+    cameraMaxResolution. New picker settings still default the audio Bool to true;
+    use off for new settings while preserving explicit saved choices.
+  * EngineSession needs a throwing marker action forwarding to
+    RecordingSession.addMarker(). Use returned srcNs, not elapsed*1e9; current
+    UI-only markers.json is written at clean stop and is a distinct path. Core
+    consumes durable event markers directly; a derived sidecar must not duplicate
+    or replace them. Lead/UI/editor settle the optional sidecar consumer contract.
+  * Present CapturePreflight.check/windowResizeIssue. CAP-7 cue timing/gain is UI
+    owned. No new capture default or contract change is needed for these handoffs.
+- Live-test gate rechecked: QA .app-lock absent, but pgrep could not get the process
+  list (sysmond unavailable). QA's current handoff also says another instance is
+  running. No app launched; Lead/QA must run native acceptance outside the sandbox
+  after confirming the app is free. Existing guarded commands below/README apply.
 - CAP-2/M3 hardening follow-up: extracted the existing AV sample validation into
   AuxiliarySamples (same callback/writer queue) and tested the real SegmentWriter
   with genuine injected BGRA video/48 kHz PCM. Camera format changes larger OR
@@ -761,24 +1180,28 @@ Optional UTF-8 recording/transcript.json, with no change to required session key
   display-baseline checks do not establish device sync/loss, Retina/multi-display,
   or the remaining window/area/pause acceptance.
 
-## Next / Lead requests
-1. Local capture implementation backlog is exhausted after the CAP-2/M3 sample
-   failure hardening above. Code/tests checkpointed as 9b0cadc, rebased onto icon
-   main badc4e4; checkpoint this status follow-up and integrate/push after review.
-   Review separate SC audio-stream lifetimes and camera negotiation. CAP-1/2/3/6
-   module work is ready; UI consumes the API/marker shortcut/preflight handoff above;
-   core/editor expose marker events through edited source-time mapping. Add public
-   options/APIs/marker event/device additions to SWIFT_API/FORMATS. QA runs the
-   native app-selection/camera/marker checks using self-test overrides; host full
-   Swift suite is required after local mixed-bundle signal 6. CAP-4 high-refresh /
-   numeric-quality difference is explicit; CAP-7 cue timing needs UI ownership.
-   USB hardware remains limited; F9/F8/lock cleanup are verified. Honor QA lock and
-   no-other-app-instance launch rule on every native check.
+## Next
+Frozen for RC0.9.0. No new implementation or native run planned. Lead has run the
+F14 tool; objective DSP results are recorded above. Carry the remaining acceptance
+limits and render-owned F17/F18 open-medium findings into RC notes. Await a concrete
+release-fix assignment or freeze lift; no unfinished capture code remains.
+
+## External handoffs / Lead requests
+1. Lead: checkpoint this RC freeze/status update (metadata writes remain denied,
+   worktree HEADdfcbc9e); carry the open RC notes above. Prior F14 handoff is already
+   checkpointed/run. Historical consumer requests follow; no new freeze scope.
+   UI reports isolation fixed; consume the capture
+   audio/camera/preflight APIs and forward marker actions to RecordingSession.addMarker. Core's exact
+   event marker query/TimelineMarker and editor presentation/snapping are complete;
+   UI marker forwarding is the remaining implementation step. Lead: document public capture additions/optional derived UI sidecar in
+   SWIFT_API/FORMATS. QA's GAP-CAP module statuses are now reconciled; consumer and
+   native acceptance remain open. CAP-4 is a documented extra; CAP-7 belongs to UI.
 2. Host: YAPCAM_CAPTURE_MEDIA_TESTS=1 swift test -j 4 --filter NativeFragmentTests.
    Record CAPTURE_NATIVE_HOUR output (actual bytes/moofs/duration) here. Also run
    the signed-app variants above plus static-tail/sync. Library kill/recover now
    passes in QA; app-level recovery prompt still needs acceptance.
-   Re-review C1 warnings and M3 policy/test boundaries; full host suite is still needed.
+   QA's full host suite is green (evidence above); the opt-in native-media and
+   C1 speech acceptance checks remain pending.
 3. Present C1 warnings and rerun the opt-in say tests on an authorized host with
    local models. Main already includes UI's Speech usage key, production transcriber
    hook, permission request and JSON encoding; real Speech remains unverified.

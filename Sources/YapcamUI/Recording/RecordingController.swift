@@ -46,10 +46,26 @@ enum RecordingPhase: Equatable {
     @Published var notes = ""
     @Published var alert: AppAlert?
 
+    /// Self-tests only (`--auto-confirm`): answer confirmation dialogs with the destructive choice instead of blocking.
+    nonisolated(unsafe) static var autoConfirm = false
+
     var engine: RecordingEngine = LiveEngine()
+    var cuePlayer: CuePlayer = ChimePlayer()
+    /// After-recording delivery (editor, quick export). Replaceable in tests.
+    lazy var deliver: (URL) async -> Void = { [unowned self] url in
+        await PostRecording.deliver(package: url, controller: self)
+    }
+
+    /// Waits until the start in progress and every queued capture operation (including stop's finalization)
+    /// have finished; used by Quit.
+    func settle() async {
+        await startTask?.value
+        await opChain?.value
+    }
     private let settings = AppSettings.shared
     private var session: EngineSession?
     private var countdownTask: Task<Void, Never>?
+    private var startTask: Task<Void, Never>?
     private var ticker: Timer?
     private let countdownWindow = CountdownWindow()
     private var lastOptions: UIRecordingOptions?
@@ -100,7 +116,10 @@ enum RecordingPhase: Equatable {
     }
 
     func begin() {
-        guard phase == .idle else { return }
+        guard phase == .idle, !preflighting else { return }
+        // A source overlay is open: Start means "record what the overlay shows", not the previously saved source.
+        if SourceOverlay.shared.isActive { SourceOverlay.shared.commit(); return }
+        if AreaSelector.shared.isActive { AreaSelector.shared.commit(); return }
         let perms = PermissionsModel.shared
         perms.refresh()
         if settings.sourceMode != .device, perms.state(.screen) != .granted {
@@ -114,8 +133,45 @@ enum RecordingPhase: Equatable {
             alert = AppAlert(title: "Can't start recording", error: error)
             return
         }
-        lastOptions = options
-        runCountdown(then: options)
+        preflightThenStart(options)
+    }
+
+    // MARK: Pre-flight (GAP-CAP-6)
+
+    /// Asks one question per condition; the answer is the user's, never a silent default. Test hook.
+    var askPreflight: @MainActor (PreflightIssue, [PreflightChoice]) -> PreflightChoice = PreflightFlow.askWithAlert
+    /// "Choose device…" / "Open System Settings": where the answer leads. Test hook.
+    var routePreflight: (PreflightOutcome) -> Void = { outcome in
+        switch outcome {
+        case .chooseDevice: SettingsWindow.shared.show()
+        case .openSettings(let p): PermissionsModel.shared.open(p)
+        default: break
+        }
+    }
+    private(set) var preflighting = false
+
+    func preflightThenStart(_ options: UIRecordingOptions) {
+        preflighting = true
+        // The checks look at what the user chose, including devices that are gone.
+        var chosen = options
+        chosen.microphoneID = settings.microphoneID
+        chosen.cameraID = settings.cameraID
+        Task { [weak self] in
+            guard let self else { return }
+            let issues = await self.engine.preflight(chosen)
+            self.preflighting = false
+            guard self.phase == .idle else { return }
+            let outcome = PreflightFlow.resolve(issues, systemAudioApps: options.systemAudioApps, ask: self.askPreflight)
+            switch outcome {
+            case .start(let apps):
+                var o = options
+                o.systemAudioApps = apps
+                self.lastOptions = o
+                self.runCountdown(then: o)
+            case .cancel: break
+            case .chooseDevice, .openSettings: self.routePreflight(outcome)
+            }
+        }
     }
 
     // MARK: Options
@@ -125,6 +181,10 @@ enum RecordingPhase: Equatable {
         switch settings.sourceMode {
         case .display:
             guard let d = Displays.resolve(settings.displayID) else { throw EngineError.failed("No display found.") }
+            // A display that was chosen and is gone must not silently turn into the main display.
+            if settings.displayID != 0, Displays.info(for: settings.displayID) == nil {
+                throw EngineError.failed("The display you chose is not connected any more. Choose the display again with the Display button.")
+            }
             target = .display(d.id)
         case .window:
             guard settings.windowID != 0 else { throw EngineError.failed("Choose a window to record first.") }
@@ -148,6 +208,10 @@ enum RecordingPhase: Equatable {
             guard let rect = AreaGeometry.fit(saved, in: display.frame.size) else {
                 throw EngineError.failed("The saved area no longer fits on “\(display.name)”. Choose the area again.")
             }
+            // Clipping to a smaller display can shrink it below the minimum.
+            guard AreaGeometry.canRecord(rect) else {
+                throw EngineError.failed("The saved area no longer fits on “\(display.name)” at the minimum size of \(Int(AreaGeometry.recordMin)) × \(Int(AreaGeometry.recordMin)) points. Choose the area again.")
+            }
             target = .area(display: display.id, rect: rect)
         }
         try FileManager.default.createDirectory(at: settings.storageDirectory, withIntermediateDirectories: true)
@@ -158,8 +222,10 @@ enum RecordingPhase: Equatable {
         return UIRecordingOptions(
             target: target,
             systemAudio: settings.systemAudio,
+            systemAudioApps: settings.systemAudioAppsForRecording,
             microphoneID: PermissionsModel.shared.state(.microphone) == .granted && DeviceModel.shared.isAvailable(microphone: settings.microphoneID) ? settings.microphoneID : nil,
             cameraID: PermissionsModel.shared.state(.camera) == .granted && DeviceModel.shared.isAvailable(camera: settings.cameraID) ? settings.cameraID : nil,
+            cameraMaxResolution: settings.cameraMaxResolution,
             recordKeystrokes: settings.recordKeystrokes && PermissionsModel.shared.state(.inputMonitoring) == .granted,
             maxFPS: settings.maxFPS,
             outputDirectory: settings.storageDirectory)
@@ -209,17 +275,18 @@ enum RecordingPhase: Equatable {
 
     // MARK: Session
 
-    private func startSession(_ options: UIRecordingOptions) {
+    func startSession(_ options: UIRecordingOptions) {
         phase = .starting
-        // Sound first: it must be finished before capture starts so it never reaches the recording.
-        let lead: Duration = settings.playSounds ? .milliseconds(450) : .zero
-        if settings.playSounds { NSSound(named: "Tink")?.play() }
+        // Order: countdown (if any) → start sound (≤ 540 ms) → capture. The sound is finished or
+        // cut off before capture starts, and Yapcam's own audio is excluded from system-audio capture.
+        let playSound = settings.playSounds
+        let player = cuePlayer
         if settings.hideDesktopIcons { DesktopIcons.hide() }
         let s = engine.makeSession(options)
         session = s
         elapsed = 0
-        Task {
-            try? await Task.sleep(for: lead)
+        startTask = Task {
+            if playSound { await StartSoundGate.run(player: player) }
             do {
                 try await s.start()
                 phase = .recording
@@ -272,12 +339,19 @@ enum RecordingPhase: Equatable {
                 let url = try await s.stop()
                 let (notesText, marks) = (notes, markers)
                 lastPackage = url
+                // Markers/notes/auto zooms are stored while still "finishing" so Quit waits for them.
+                if settings.openEditorAfterRecording { PostRecording.prepare(package: url, notes: notesText, markers: marks, controller: self) }
                 finish()
                 if settings.openEditorAfterRecording {
-                    await PostRecording.process(package: url, notes: notesText, markers: marks, controller: self)
-                } else {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])      // self-tests only (isolated settings)
+                    // Not part of the capture queue: a long export or a save panel must never delay
+                    // pause/stop/cancel of the next recording.
+                    Task { [weak self] in
+                        guard let self else { return }
+                        await self.deliver(url)
+                    }
                 }
+                // Without the editor (self-tests, isolated settings) the package stays in `lastPackage`;
+                // revealing it in Finder opened one window per test run.
             } catch {
                 finish()
                 alert = AppAlert(title: "Recording could not be saved", error: error)
@@ -297,6 +371,7 @@ enum RecordingPhase: Equatable {
 
     /// Confirmation dialogs are Yapcam windows: keep them out of the recording.
     private func confirm(_ title: String, _ message: String, ok: String) -> Bool {
+        if Self.autoConfirm { Probe.log("auto-confirmed: \(title)"); return true }
         let a = NSAlert()
         a.messageText = title; a.informativeText = message
         a.addButton(withTitle: ok); a.addButton(withTitle: "Keep Recording")
@@ -319,6 +394,7 @@ enum RecordingPhase: Equatable {
     /// Dock click or Finish from the menu while recording.
     func confirmFinish() {
         guard isRecording else { return }
+        if Self.autoConfirm { Probe.log("auto-confirmed: Finish recording?"); stop(); return }
         let a = NSAlert()
         a.messageText = "Finish recording?"; a.informativeText = "The recording is saved and opens in the editor."
         a.addButton(withTitle: "Finish"); a.addButton(withTitle: "Keep Recording")
@@ -360,7 +436,10 @@ enum RecordingPhase: Equatable {
         markers = []
         TeleprompterController.shared.hide()
         DesktopIcons.restoreIfNeeded()
-        if settings.playSounds, session != nil { NSSound(named: "Pop")?.play() }
+        if settings.playSounds, session != nil {
+            let player = cuePlayer
+            Task.detached { try? await player.play(.stop, gain: StartSoundGate.gain) }
+        }
         session = nil; phase = .idle; elapsed = 0; micLevel = 0; warnings = []; lowDisk = false
     }
 
@@ -393,6 +472,7 @@ enum RecordingPhase: Equatable {
             // The engine ended the recording itself. The package stays on disk as an
             // interrupted recording; never cancel() it (that deletes the package).
             stopTicker()
+            if let pkg = s.packageURL { PostRecording.salvage(package: pkg, notes: notes, markers: markers) }
             finish()
             alert = AppAlert(title: "Recording stopped", message: UserMessage.describe(f) + " What was written to disk can be recovered from the Recordings window.")
             RecentProjectsWindow.shared.show()
@@ -447,8 +527,8 @@ final class ReadyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 53: onEscape?()
-        case 36, 76: onReturn?()
+        case 53: if !event.isARepeat { onEscape?() }
+        case 36, 76: if !event.isARepeat { onReturn?() }   // a held Return must not skip the countdown
         default: super.keyDown(with: event)
         }
     }

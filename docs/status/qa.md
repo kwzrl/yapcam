@@ -1,4 +1,9 @@
-READY 8ed5cce qa: F9 verified fixed on badc4e4
+READY RC 0.9.0 qa (freeze 22:10): nothing new beyond the FEATURES audit and round-3 wrap-up below; branch team/qa at the commit after 2e53e03. Open items for RC notes: F16 (ui, low; Return fix landed, NOT re-run live: needs `round3-wrapup.sh f11-display-repeat` with no Screen Studio overlay), F17 scrub latency open-medium (render, main b1859a4, synthetic 4K60 per render: p95 232 ms, was 466; p50 149 ms; reported by render, not re-measured by qa), F18 4K export 0.98x open-medium (render, same source), F4 home-path text in docs/status files, unwired GAP-CAP-1 / GAP-CAP-6 / AUD-10 keyterm+language pickers. Not done: real-input flows, area drag, VoiceOver/AX audit, permission loss, Screen Studio comparison (user decision / no hardware).
+READY FEATURES audit vs main 63e239b: 176 rows normalised (verified live 21, verified 26, integrated 68, implemented 33, partial 12, limited (no hardware) 10, excluded by user 6; extra 8 listed in section M). Stale rows fixed with git-grep evidence. REALLY unwired: GAP-CAP-1, GAP-CAP-6, AUD-10 keyterms/language hooks. Round-3 evidence (F13/F14/perf/qa programmatic) added. No row verified by user interaction.
+READY round3 qa: main 3c6279f, signed build, programmatic only (no real input, user decision). F11 Esc/Return pass 28/33 incl. window 3/3, display 7/9 (F16 low), area Esc 3/3 + confirm hook 3/3 (drag untested); Flow A/C equivalents + low disk + disk-full recovery + kill -9 recovery + export checks outside the editor: pass. Not done: real input, area drag, VoiceOver/AX, permission loss, Screen Studio comparison. See TEST_REPORT "Round 3".
+REQUEST (Lead): Screen Studio picker overlay (PID 92591) was on screen during my runs; close it and I re-run f11-display-repeat for F16.
+
+READY c45398b qa: F12 20/20 pass, F11 narrowed (display/area pick+Return), exclusive window released
 READY 930128d qa: scripted input + auto-zoom verified live F9 window packages
 READY b6bf19b qa: pause A/V + toolbar exclusion verified live; drive-input needs Accessibility
 READY 769e499 qa: live QA results (TEST_REPORT section 4), findings F6/F7
@@ -64,6 +69,26 @@ READY 769e499 qa: live QA results (TEST_REPORT section 4), findings F6/F7
 
 - Main badc4e4: F9 verified fixed; `--live-e2e` default flow still passes after ui recording-flow and editor layout redesigns. Open: F4 (editor status home path).
 
+- Main 5328b45: gap rows UI-1..13 and ED-1..17 re-statused from the ui/editor status files (all 'not live-verified by qa'). Live re-verification of the new ui flow (hotkeys layout, countdown, widget, after-recording action) is pending: another Yapcam instance (~/yapcam build, pid seen 16:20) is running; global hotkeys would collide and its toolbar would show in my recordings, so I did not launch. Please tell qa when that instance is closed. core/render/capture gap rows not yet re-audited.
+
+- Capture gap rows CAP-1..7 re-audited from capture status (APIs landed, wiring pending). Core and render report no reference-alignment work yet. Main unchanged at 5328b45; the other Yapcam instance (pid 39997) still runs, so live rechecks of ui H items are still pending.
+
+- Audit vs main f611874 (freeze lifted): all gap rows CORE-1..10, RND-1..9, ED-7/8/9/15, CAP-3 re-statused from core/render/editor status (source APIs landed; editor/ui wiring and native acceptance open); backlog table rewritten by team. Live re-verification of ui H items still blocked: another Yapcam instance (pid 74073 from ~/yapcam) is running.
+
+- Main eacbd4d: UI-5 window options complete (set size, saved sizes, ignore window); preset/default isolation under tests landed. Live recheck still blocked by the running instance (pid 74073).
+
+- Live DoD re-run on main c1bf553 done (see TEST_REPORT section 4): PASS except F10 (low). Not run live: hotkeys (second Yapcam instance running) and after-recording buttons (no hook). Request: ui hook for the after-recording choices; Lead: close other Yapcam instances for the hotkey run.
+
+- Main c565a93: editor markers on the timeline (CAP-3) and glass-loupe zoom style (ED-5/RND-5) landed -> rows re-statused. Hotkey and after-recording hooks still absent; another Yapcam instance (pid 94705) is running.
+
+- Live hotkeys + after-recording choices run on main 97b9d82 (see TEST_REPORT section 4): start/stop/marker/pause/resume and create/widget/copy/save PASS; pick hotkeys + restart partial (F11), one intermittent save hang (F12).
+
+- Suites re-run on 97b9d82: Rust 100, XCTest 207 (0 failures), Swift Testing 501. RENDER_BENCHMARK now 2.7x (1080p) / 0.75x (4K) vs 6.3x / 1.9x earlier, but the benchmark changed (120 frames at the new 60 fps default) and the machine was under load (avg ~6): not a confirmed regression. Request render/Lead: re-measure on an idle machine; 4K below realtime would matter for the 4K export default.
+
+- Main 66d4166: editor caption typography landed (ED-10 -> integrated). Other Yapcam instance (pid 4403) still running.
+
+- Exclusive window done (10:15-10:25): F12 loop 20/20, hotkey full cycle incl. restart PASS, pick hotkeys partial. Test recordings and lock removed.
+
 ## In progress
 - M2 refinement of FEATURES.md values (preset lists, defaults).
 
@@ -87,11 +112,19 @@ READY 769e499 qa: live QA results (TEST_REPORT section 4), findings F6/F7
 
 - Handover pass (main 3b68bde): editor UI rows PASS (selftest, crash-after-autosave, crash-now journal, export 1080p with audio), hotkeys PASS, F8 fixed + lock cleanup verified, suites re-run (Rust 68, XCTest 129, Swift Testing 340). OPEN: F9 window recordings (capture+core), F4 home path in docs/status/editor.md.
 
+- F10 FIXED (verified on 3dd0d3b: editorInFront=true). Original: [ui, LOW] After Stop the editor opens but `editorInFront=false` in the self-test (main c1bf553). Repro: `open -n -W build/Yapcam.app --args --drive-input-selftest 12 --source display`, read probe.log. May be a self-test activation artifact; ui please confirm with a manual run.
+
+- F11 NARROWED (27d27e9): restart + auto-confirm PASS; Window pick + Return PASS; Display and Area pick + posted Return do NOT start recording (display: phase stays idle with overlay shown; area: 'Select an area to record first'). Likely the overlay window is not key when opened by a global hotkey from another app, so a real Return would not start either: ui please check by hand. Original: [ui, LOW] Hotkey hook: after the restart hotkey the script logs nothing more (stalls; probably the restart confirmation dialog blocks the script's `return` step). Pick hotkeys Opt-Cmd-3/4/5 followed by the posted Return do not start recording from the overlay; Ctrl-Cmd-Return in window/area mode says "Choose a window / Select an area first". Repro: `open -n build/Yapcam.app --args --ui-record-selftest 10 --hotkey-script "startStop,wait:3,restart,wait:1,return,wait:3,startStop"` and `--hotkey-script "recordArea,wait:1.5,return,wait:3,startStop"`; read probe.log. May be hook limits (overlay not key for posted Return); ui please confirm manually.
+- F12 CLOSED (20/20 pass on 27d27e9, exclusive window). Original: [ui, LOW] `--after-recording save --save-to <file>` hung once after the package line (process alive 9 min, no outcome); 4 retries fine. Intermittent.
+
+- F13 [ui hook, LOW] `--editor-selftest --crash-after-autosave` gives up on save=clean after ~30 s but the editor now autosaves 30 s after the last edit (88d3ba4): increase the wait to >= 45 s. Journal recovery still PASSES (crash at 32 s and immediate).
+
 ## Live QA log (2026-10-15 morning, main b5d1268)
 - Shared machine: Lead's `live-e2e` harness and my live runs collide (one display, one mouse). My first 10-min run was killed ~1 s after start (package stuck at status "recording", no crash report) while live-e2e ran at the same time. Please tell qa when the machine is free, or serialize runs; I log start/end times here.
 - My shell has no Accessibility and no Screen Recording permission (AXIsProcessTrusted false), so I cannot drive the UI by CGEvent or screenshot. `scripts/qa/drive-input.swift` events from my shell are NOT delivered. Only code running inside the signed app has the grants.
 
 ## Requests (to Lead)
+- (done: hooks landed in 1e5746b) ui HOOKS for the remaining live rows (qa cannot edit Sources, shell has no Accessibility): (1) `--hotkey-selftest [--only start|display|window|area|pause|restart]`: register the REAL HotkeyManager table, post each default combo with its exact modifiers from inside the app, and log what each did (phase changes, source mode, overlay shown, restart confirm shown); the current `--live-e2e hotkey` uses the old API and hardcoded Option-Command flags. (2) `--after-recording create|copy|save [--quick-widget]` on `--ui-record-selftest`: set the choice, record 4 s, log the created project / clipboard file URL / saved path and quick-widget state. Also run when no other Yapcam instance is up (the main-checkout instance registers the same global hotkeys).
 - USER ACTION: grant Accessibility and Input Monitoring to build/Yapcam.app (System Settings > Privacy & Security), then qa reruns `--drive-input-selftest` (scripted clicks/moves vs events.jsonl, CUR-02) and the hotkey scenario.
 - Optional: add `YapcamCapture` to the E2E test target deps so recover checks can live in Tests/E2E (today scripts/qa/run-recover-check.sh uses a scratch copy with cleanup trap).
 - Live QA hooks in the signed app (ui/capture; I cannot edit Sources): extend `--capture-selftest` with options `--target display|window:<title>|area:x,y,w,h`, `--pause-after <s>`, `--no-audio`, `--out <dir>`, and add `--drive-input <script.json>` (post scripted moves/clicks from inside the app, which has Accessibility) so pause/resume, window/area capture and scripted-input timing can be tested without my shell having permissions.

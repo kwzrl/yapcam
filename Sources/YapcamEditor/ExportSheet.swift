@@ -13,7 +13,14 @@ struct ExportSheet: View {
             switch export.state {
             case .idle, .cancelled: settings
             case .running(let p):
-                ProgressView(value: p) { Text("Exporting… \(Int(p * 100))%") }
+                switch export.queueStatus {
+                case .waiting?:
+                    ProgressView { Text("Waiting for another export to finish…") }
+                case .preparing?:
+                    ProgressView { Text("Preparing the export…") }
+                default:
+                    ProgressView(value: p) { Text("Rendering… \(Int(p * 100))%") }
+                }
                 HStack { Spacer(); Button("Cancel") { export.cancel() }.keyboardShortcut(.cancelAction) }
             case .done(let url):
                 Label("Export finished", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
@@ -42,16 +49,20 @@ struct ExportSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             if case .cancelled = export.state { Text("Export cancelled.").foregroundStyle(.secondary) }
             Picker("Format", selection: $export.format) { ForEach(ExportFormat.allCases) { Text($0.label).tag($0) } }.pickerStyle(.menu)
-            Picker("Resolution", selection: $export.height) { ForEach(ExportModel.heights, id: \.self) { Text($0 == 2160 ? "4K" : "\($0)p").tag($0) } }
-            Picker("Frame rate", selection: $export.fps) { ForEach(ExportModel.fpsOptions, id: \.self) { Text("\($0) fps").tag($0) } }
+            Picker("Resolution", selection: $export.height) { ForEach(export.options.heights, id: \.self) { Text($0 == 2160 ? "4K" : "\($0)p").tag($0) } }
+            Picker("Frame rate", selection: $export.fps) { ForEach(export.options.fps, id: \.self) { Text("\($0) fps").tag($0) } }
             if export.format.supportsAudio { Toggle("Include audio", isOn: $export.includeAudio) }
-            if export.format != .gif {
-                LabeledContent("Quality") {
-                    HStack {
-                        Slider(value: $export.quality, in: 0.3...1).accessibilityLabel("Quality").accessibilityValue("\(Int(export.quality * 100)) percent")
-                        Text("\(Int(export.quality * 100))%").monospacedDigit().frame(width: 40, alignment: .trailing)
-                    }
-                }
+            if export.format == .gif {
+                Toggle("High quality (own palette)", isOn: $export.gifHighQuality)
+                Toggle("Play once (don't loop)", isOn: $export.gifDisableLoop)
+            }
+            if !export.availablePresets.isEmpty {
+                Picker("Compression", selection: $export.preset) { ForEach(export.availablePresets) { Text($0.label).tag($0) } }.pickerStyle(.menu)
+                Text(export.preset.hint).font(.caption).foregroundStyle(.secondary)
+            }
+            if let e = export.estimate {
+                Text("\(e.width)×\(e.height) · about \(ByteCountFormatter.string(fromByteCount: e.bytes, countStyle: .file)) · roughly \(Self.duration(e.renderSeconds)) to export")
+                    .font(.caption).foregroundStyle(.secondary).accessibilityLabel("Estimate")
             }
             HStack {
                 Spacer()
@@ -60,6 +71,8 @@ struct ExportSheet: View {
             }
         }.pickerStyle(.segmented)
     }
+
+    static func duration(_ s: Double) -> String { s < 90 ? "\(max(1, Int(s.rounded()))) s" : "\(Int((s / 60).rounded())) min" }
 
     private func choose() {
         let panel = NSSavePanel()
