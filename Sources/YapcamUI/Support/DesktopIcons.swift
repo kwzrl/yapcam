@@ -1,18 +1,22 @@
-import AppKit
+import Foundation
 
-/// One-time recovery for Yapcam versions that changed Finder's `CreateDesktop`
-/// preference. Current recordings hide icons only in their ScreenCaptureKit
-/// content filter and never write Finder preferences or restart Finder.
+/// Migrates recordings made by older Yapcam builds that changed Finder's
+/// `CreateDesktop` preference. New recordings use a ScreenCaptureKit filter and
+/// never create this marker or restart Finder.
 @MainActor enum DesktopIcons {
     private static var marker: URL {
         FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Yapcam/desktop-icons-hidden")
     }
 
-    static func restoreLegacyStateIfNeeded() {
+    static func restoreIfNeeded() {
         guard FileManager.default.fileExists(atPath: marker.path) else { return }
-        run("/usr/bin/defaults", ["write", "com.apple.finder", "CreateDesktop", "-bool", "true"])
-        run("/usr/bin/killall", ["Finder"])
+        set(true)
         try? FileManager.default.removeItem(at: marker)
+    }
+
+    private static func set(_ shown: Bool) {
+        run("/usr/bin/defaults", ["write", "com.apple.finder", "CreateDesktop", "-bool", shown ? "true" : "false"])
+        run("/usr/bin/killall", ["Finder"])
     }
 
     private static func run(_ path: String, _ args: [String]) {

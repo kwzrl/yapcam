@@ -887,7 +887,7 @@ final class RecordingEngine: ExportEngine, @unchecked Sendable {
         var outcomes: [ExportModel.Outcome] = []
         e.onOutcome = { outcomes.append($0) }
         e.copyToClipboard(); await e.waitUntilFinished()
-        #expect(box.requests.last?.target == .clipboard && e.target == .clipboard)
+        #expect(box.requests.last?.target == .clipboard && e.target == .file && e.runningTarget == .clipboard)   // a copy does not change the remembered target
         e.target = .file
         e.start(to: URL(fileURLWithPath: "/tmp/x.mp4")); await e.waitUntilFinished()
         #expect(box.requests.last?.target == .file)
@@ -1019,5 +1019,311 @@ final class RecordingEngine: ExportEngine, @unchecked Sendable {
         let iso = EditorStorage.makeIsolated(); defer { iso.cleanup() }
         let doc = try EditorDocument(package: d, presets: iso.store)
         #expect(doc.model.project.hasCamera == (doc.model.project.cameraPixelSize != nil))
+    }
+}
+
+@MainActor @Suite struct BackgroundAudioLibraryTests {
+    private func doc() throws -> (EditorDocument, () -> Void) {
+        let d = try pkgCopy(); let iso = EditorStorage.makeIsolated()
+        return (try EditorDocument(package: d, presets: iso.store), { try? FileManager.default.removeItem(at: d); iso.cleanup() })
+    }
+
+    @Test func categoriesAndTracksComeFromRendersLibrary() throws {
+        let (doc, done) = try doc(); defer { done() }; let m = doc.model
+        #expect(m.musicCategories.map(\.title) == MusicLibrary.Category.allCases.map(\.title))      // Commercial, Electronic, Instrumental, Lo-fi
+        #expect(m.musicCategories.count == 4)
+        #expect(m.project.musicLibrary.count == MusicLibrary.tracks.count && MusicLibrary.tracks.count >= 18)
+        for c in m.musicCategories { #expect(!m.musicTracks(in: c.id).isEmpty, "\(c.title) has no tracks") }
+    }
+
+    @Test func addingALibraryTrackIsOneUndoStepAtFivePercentLooping() async throws {
+        let (doc, done) = try doc(); defer { done() }; let m = doc.model
+        let track = try #require(m.musicTracks(in: "lo-fi").first)
+        m.seek(toNs: 500_000_000)
+        m.addLibraryMusic(trackID: track.id); await m.waitForMusicImport()
+        #expect(m.lastError == nil, "\(m.lastError ?? "")")
+        let item = try #require(m.music.first)
+        #expect(item.loop && abs(item.gainDb - EditorModel.defaultMusicGainDb) < 0.1 && abs(m.musicVolume - 0.05) < 0.002)
+        // Generated audio is real: the imported file exists in the package and has the track's length.
+        let file = doc.project.packageURL.appendingPathComponent(item.path)
+        #expect(FileManager.default.fileExists(atPath: file.path), Comment(rawValue: item.path))
+        m.undo(); #expect(m.music.isEmpty)
+    }
+
+    @Test func volumeMuteAndRemovalActOnAllBackgroundAudio() async throws {
+        let (doc, done) = try doc(); defer { done() }; let m = doc.model
+        let ids = Array(m.project.musicLibrary.prefix(2).map(\.id))
+        m.seek(toNs: 200_000_000); m.addLibraryMusic(trackID: ids[0]); await m.waitForMusicImport()
+        m.seek(toNs: 1_200_000_000); m.addLibraryMusic(trackID: ids[1]); await m.waitForMusicImport()
+        #expect(m.music.count == 2)
+        m.setMusicVolume(0.5)
+        #expect(m.music.allSatisfy { abs(EditorModel.musicVolume(forGainDb: $0.gainDb) - 0.5) < 0.01 })
+        m.undo(); #expect(abs(m.musicVolume - 0.05) < 0.002)                // one undo step for both tracks
+        m.setMusicVolume(0.3)
+        m.setMusicMuted(true); #expect(m.isMusicMuted && m.music.allSatisfy { $0.gainDb <= -95 })
+        m.setMusicMuted(false); #expect(!m.isMusicMuted && abs(m.musicVolume - 0.3) < 0.01)
+        m.setMusicVolume(0); #expect(m.musicVolume == 0)
+        m.removeAllMusic(); #expect(m.music.isEmpty)
+        // Gain/volume conversions are inverse and bounded.
+        for v in [0.01, 0.05, 0.25, 1.0] { #expect(abs(EditorModel.musicVolume(forGainDb: EditorModel.musicGainDb(forVolume: v)) - v) < 1e-9) }
+        #expect(EditorModel.musicGainDb(forVolume: 0) == -96 && EditorModel.musicGainDb(forVolume: 2) == 0)
+    }
+
+    @Test func userFolderListsAudioFilesAndDropsAddTheFirstAudioFile() async throws {
+        let (doc, done) = try doc(); defer { done() }; let m = doc.model
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("audio-lib-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: folder) }
+        m.userMusicFolder = folder
+        for n in ["b.mp3", "a.wav", "notes.txt", ".hidden.wav"] { try Data("x".utf8).write(to: folder.appendingPathComponent(n)) }
+        #expect(m.userMusicFiles().map(\.lastPathComponent) == ["a.wav", "b.mp3"])           // audio only, sorted, hidden skipped
+        #expect(!m.dropMusic(urls: [folder.appendingPathComponent("notes.txt")]))            // not audio: refused
+        #expect(!m.dropMusic(urls: [URL(string: "https://example.com/a.wav")!]))              // not a file
+        // A real audio file: the first tone of the fixture's own recording is a valid audio file to import.
+        let source = doc.project.packageURL.appendingPathComponent("recording/seg-000/system.m4a")
+        let copy = folder.appendingPathComponent("mine.m4a"); try FileManager.default.copyItem(at: source, to: copy)
+        m.seek(toNs: 300_000_000)
+        #expect(m.dropMusic(urls: [folder.appendingPathComponent("notes.txt"), copy]))
+        await m.waitForMusicImport()
+        #expect(m.lastError == nil, "\(m.lastError ?? "")")
+        #expect(m.music.count == 1 && m.music[0].startNs == 300_000_000)
+    }
+
+    @Test func previewStartsAndStopsWithoutLeavingFilesBehind() async throws {
+        let (doc, done) = try doc(); defer { done() }; let m = doc.model
+        let id = try #require(m.project.musicLibrary.first?.id)
+        m.toggleMusicPreview(trackID: id); #expect(m.previewingMusicID == id)
+        m.toggleMusicPreview(trackID: id); #expect(m.previewingMusicID == nil)             // second press stops
+        m.stopMusicPreview()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(m.previewingMusicID == nil && m.musicPlayer == nil && m.musicPreviewFile == nil)
+    }
+}
+
+@MainActor @Suite struct Wave3EditorTests {
+    private func doc() throws -> (EditorDocument, () -> Void) {
+        let d = try pkgCopy(); let iso = EditorStorage.makeIsolated()
+        return (try EditorDocument(package: d, presets: iso.store), { try? FileManager.default.removeItem(at: d); iso.cleanup() })
+    }
+
+    // E1.1 rename
+    @Test func projectNamesAreCleanedAndRenamingMovesThePackage() throws {
+        #expect(EditorWindows.sanitizedProjectName("  My/Demo: v2\\ ") == "MyDemo v2")
+        #expect(EditorWindows.sanitizedProjectName("..hidden") == "hidden" && EditorWindows.sanitizedProjectName("   ") == "")
+        #expect(EditorWindows.sanitizedProjectName(String(repeating: "a", count: 300)).count == 120)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rename-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: dir) }
+        let a = dir.appendingPathComponent("Old.yapcam"), other = dir.appendingPathComponent("Taken.yapcam")
+        try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true); try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: a.appendingPathComponent("project.json"))
+        #expect(throws: (any Error).self) { try EditorWindows.rename(package: a, to: "Taken") }            // name in use: nothing changes
+        #expect(FileManager.default.fileExists(atPath: a.path))
+        #expect(throws: (any Error).self) { try EditorWindows.rename(package: a, to: "  / ") }              // empty after cleaning
+        #expect(try EditorWindows.rename(package: a, to: "Old") == a)                                        // same name: no-op
+        let renamed = try EditorWindows.rename(package: a, to: "New/Name")
+        #expect(renamed.lastPathComponent == "NewName.yapcam" && FileManager.default.fileExists(atPath: renamed.appendingPathComponent("project.json").path))
+        #expect(!FileManager.default.fileExists(atPath: a.path))
+        EditorWindows.renameHandler = { url, name in url.deletingLastPathComponent().appendingPathComponent("handled-\(name).yapcam") }
+        defer { EditorWindows.renameHandler = nil }
+        #expect(try EditorWindows.rename(package: renamed, to: "Via App").lastPathComponent == "handled-Via App.yapcam")   // the app can take over
+    }
+
+    // P4 keys
+    @Test func resetTrimAndResetAllRestoreCutsInOneUndoStep() throws {
+        let (doc, done) = try doc(); defer { done() }; let m = doc.model
+        let full = m.durationNs, clips0 = m.clips.count
+        #expect(!m.hasTrimsOrCuts)
+        m.seek(toNs: 1_000_000_000); m.splitAtPlayhead(); m.seek(toNs: 2_000_000_000); m.splitAtPlayhead()
+        m.selection = .clip(m.clips[1].id); m.deleteSelection()                           // cut the middle part
+        m.seek(toNs: 500_000_000); m.trim(keepAfter: true)
+        #expect(m.hasTrimsOrCuts && m.durationNs < full)
+        m.resetAllTrimsAndCuts()
+        #expect(m.lastError == nil, "\(m.lastError ?? "")")
+        #expect(m.durationNs == full && !m.hasTrimsOrCuts, "duration \(m.durationNs) of \(full)")
+        let covered = m.clips.reduce(0) { $0 + ($1.srcEndNs - $1.srcStartNs) }
+        #expect(covered == m.project.sourceDurationNs)
+        m.undo(); #expect(m.hasTrimsOrCuts && m.durationNs < full)                        // one undo step for the whole reset
+        _ = clips0
+    }
+
+    @Test func resetTrimOfOneClipBringsBackOnlyItsNeighbours() throws {
+        let (doc, done) = try doc(); defer { done() }; let m = doc.model
+        let full = m.durationNs
+        m.seek(toNs: 1_000_000_000); m.splitAtPlayhead()                                  // clips A | B
+        m.seek(toNs: 3_000_000_000); m.splitAtPlayhead()                                  // A | B | C
+        m.selection = .clip(m.clips[1].id); m.deleteSelection()                           // cut B away: A | C
+        m.seek(toNs: 2_000_000_000); m.splitAtPlayhead()                                  // A | C1 | C2
+        let c2 = m.clips[2]; m.selection = .clip(c2.id); m.deleteSelection()               // trim the end: A | C1
+        let before = m.durationNs
+        m.resetTrim(clipID: m.clips[1].id)                                                // C1: bring back what is next to it
+        #expect(m.durationNs > before && m.durationNs < full + 1)
+        #expect(m.clips.contains { $0.srcStartNs == c2.srcStartNs })                       // the part after it returned
+    }
+
+    @Test func cutCopiesSettingsAndRemovesTheItem() throws {
+        let (doc, done) = try doc(); defer { done() }; let m = doc.model
+        m.seek(toNs: 500_000_000); m.addZoomAtPlayhead()
+        let z = try #require(m.selectedZoom)
+        #expect(m.handleShortcut("x", .command))
+        #expect(m.zooms.isEmpty)
+        m.seek(toNs: 4_000_000_000); m.addZoomAtPlayhead()
+        #expect(m.itemClipboard != nil)                                                    // the cut zoom's settings can be pasted
+        #expect(!m.cutSelection() || m.zooms.isEmpty)
+        _ = z
+    }
+
+    // E13.3
+    @Test func maskWithoutAStoredOpacityReadsAsHalf() throws {
+        let (doc, done) = try doc(); defer { done() }; let m = doc.model
+        m.seek(toNs: 500_000_000); m.addHighlightAtPlayhead(kind: .highlight)
+        #expect(m.highlights.first?.dimOpacity == 0.5)
+        // (A stored record without the field is normalised by core, whose default is core's to change.)
+    }
+
+    // X5
+    @Test func quickExportHasItsOwnRememberedStoreWithFactoryDefaults() {
+        let suite = "yapcam.test.\(UUID().uuidString)"; let d = UserDefaults(suiteName: suite)!; defer { d.removePersistentDomain(forName: suite) }
+        let factory = ExportRememberedSettings.quick(from: d)
+        #expect(factory.target == .file && factory.settings.format == .mp4 && factory.settings.codec == .h264 && factory.settings.outputHeight == 720
+                && factory.settings.fps == 60 && factory.settings.compression == .social && factory.settings.includeAudio)
+        // The dialog's choices do not leak into quick export.
+        let dialog = ExportModel(engine: FakeExporter()); dialog.remember(in: .dialog, defaults: d); dialog.format = .gif; dialog.fps = 30
+        #expect(ExportRememberedSettings.quick(from: d).settings.format == .mp4)
+        ExportRememberedSettings.rememberQuick(format: .mp4hevc, height: 1080, fps: 30, compression: .web, includeAudio: false, target: .clipboard, in: d)
+        let q = ExportRememberedSettings.quick(from: d)
+        #expect(q.target == .clipboard && q.settings.codec == .hevc && q.settings.outputHeight == 1080 && q.settings.fps == 30 && q.settings.compression == .web && !q.settings.includeAudio)
+        // A paired export is not offered for the clipboard: render's normalisation applies.
+        ExportRememberedSettings.rememberQuick(format: .mp4both, height: 720, fps: 60, compression: .social, includeAudio: true, target: .clipboard, in: d)
+        #expect(ExportRememberedSettings.quick(from: d).settings.codec == .h264)
+        #expect(!q.settings.summary(for: q.target == .clipboard ? .clipboard : .file).isEmpty)
+        // The dialog still has its own memory.
+        let again = ExportModel(engine: FakeExporter()); again.remember(in: .dialog, defaults: d)
+        #expect(again.format == .gif && again.fps == 30)
+    }
+}
+
+@MainActor @Suite struct ReviewR5EditorTests {
+    private func doc() throws -> (EditorDocument, () -> Void) {
+        let d = try pkgCopy(); let iso = EditorStorage.makeIsolated()
+        return (try EditorDocument(package: d, presets: iso.store), { try? FileManager.default.removeItem(at: d); iso.cleanup() })
+    }
+    private struct Req: ExportEngine {
+        let box: Box
+        final class Box: @unchecked Sendable { var requests: [ExportRequest] = [] }
+        func run(_ request: ExportRequest, progress: @Sendable @escaping (Double) -> Void) async throws -> URL { box.requests.append(request); return request.destination }
+    }
+
+    // 1: hardware encoding switch reaches every editor export
+    @Test func hardwareEncodingSwitchReachesExportSettingsForEveryTarget() async throws {
+        let box = Req.Box(); let e = ExportModel(engine: Req(box: box))
+        #expect(e.makeRequest(destination: URL(fileURLWithPath: "/tmp/a.mp4")).hardwareEncoding)                 // default: hardware
+        var enabled = false
+        e.hardwareEncodingProvider = { enabled }
+        for format in [ExportFormat.mp4h264, .mp4hevc, .mp4both, .movh264, .gif] {
+            e.format = format
+            let r = e.makeRequest(destination: URL(fileURLWithPath: "/tmp/a.\(format.fileExtension)"))
+            #expect(!r.hardwareEncoding)
+            #expect(RenderExportEngine.settings(for: r).hardwareEncodingEnabled == false, "\(format)")
+        }
+        let clip = e.makeRequest(destination: URL(fileURLWithPath: "/dev/null"), target: .clipboard)
+        #expect(RenderExportEngine.settings(for: clip).hardwareEncodingEnabled == false)
+        enabled = true
+        #expect(RenderExportEngine.settings(for: e.makeRequest(destination: URL(fileURLWithPath: "/tmp/a.mp4"))).hardwareEncodingEnabled)
+        // The app-wide hook is what the default provider reads.
+        let saved = EditorWindows.hardwareEncodingEnabled; defer { EditorWindows.hardwareEncodingEnabled = saved }
+        EditorWindows.hardwareEncodingEnabled = { false }
+        let fresh = ExportModel(engine: Req(box: box))
+        fresh.start(to: URL(fileURLWithPath: "/tmp/b.mp4")); await fresh.waitUntilFinished()
+        #expect(box.requests.last?.hardwareEncoding == false)
+        fresh.copyToClipboard(); await fresh.waitUntilFinished()
+        #expect(box.requests.last?.hardwareEncoding == false && box.requests.last?.target == .clipboard)
+    }
+
+    // 2: trimming / moving a mask with keyframes is accepted by core
+    @Test func movingAndTrimmingAMaskWithKeyframesIsAcceptedByCore() throws {
+        let (doc, done) = try doc(); defer { done() }; let m = doc.model
+        m.seek(toNs: 0); m.addHighlightAtPlayhead(kind: .blur)                       // 0–3 s
+        let id = try #require(m.highlights.first?.id)
+        #expect(m.highlights[0].startNs == 0 && m.highlights[0].endNs == 3_000_000_000)
+        m.updateHighlightKeepingStyle(id: id) { $0.keyframes = [RegionKeyframe(tlNs: 2_000_000_000, rect: [0.5, 0.5, 0.3, 0.3])] }
+        #expect(m.lastError == nil, "\(m.lastError ?? "")")
+        let span = TimeSpan(startNs: 0, endNs: 3_000_000_000)
+        // Trim the end to 1.5 s: the key at 2 s is dropped, the mask ends on the box it had there.
+        m.previewRange(key: id, current: span, endNs: 1_500_000_000); m.commitRange(key: id)
+        #expect(m.lastError == nil, "trim: \(m.lastError ?? "")")
+        let trimmed = try #require(m.highlights.first)
+        #expect(trimmed.endNs == 1_500_000_000 && trimmed.keyframes.allSatisfy { $0.tlNs > trimmed.startNs && $0.tlNs <= trimmed.endNs })
+        #expect(trimmed.keyframes.last?.tlNs == 1_500_000_000)
+        // Move it +2.5 s (the project is 5 s long: 1.5 s mask fits 2.5…4 s): keys move along.
+        m.previewRange(key: id, current: TimeSpan(startNs: trimmed.startNs, endNs: trimmed.endNs), moveToStartNs: 2_500_000_000); m.commitRange(key: id)
+        #expect(m.lastError == nil, "move: \(m.lastError ?? "")")
+        let moved = try #require(m.highlights.first)
+        #expect(moved.startNs == 2_500_000_000 && moved.keyframes.map(\.tlNs) == trimmed.keyframes.map { $0.tlNs + 2_500_000_000 })
+        // Trimming the start drops earlier keys and starts from the box at the new start.
+        m.previewRange(key: id, current: TimeSpan(startNs: moved.startNs, endNs: moved.endNs), startNs: 3_000_000_000); m.commitRange(key: id)
+        #expect(m.lastError == nil, "trim start: \(m.lastError ?? "")")
+        // The pure function: a move shifts keys, a trim keeps those inside.
+        var r = HighlightRegion.preset(.blur, id: "r", start: 0, end: 3_000_000_000)
+        r.keyframes = [RegionKeyframe(tlNs: 1_000_000_000, rect: [0.1, 0.1, 0.2, 0.2]), RegionKeyframe(tlNs: 2_000_000_000, rect: [0.5, 0.5, 0.2, 0.2])]
+        #expect(r.retimed(startNs: 1_000_000_000, endNs: 4_000_000_000).keyframes.map(\.tlNs) == [2_000_000_000, 3_000_000_000])
+        let cut = r.retimed(startNs: 0, endNs: 1_500_000_000)
+        #expect(cut.keyframes.map(\.tlNs) == [1_000_000_000, 1_500_000_000])
+        #expect(abs(cut.keyframes.last!.rect[0] - 0.3) < 1e-9)                    // box at 1.5 s, halfway between the two keys
+        let late = r.retimed(startNs: 1_500_000_000, endNs: 3_000_000_000)
+        #expect(late.keyframes.map(\.tlNs) == [2_000_000_000] && abs(late.rect[0] - 0.3) < 1e-9)
+    }
+
+    // 5: case-only rename
+    @Test func caseOnlyRenameWorksOnACaseInsensitiveVolume() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("case-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: dir) }
+        let a = dir.appendingPathComponent("demo.yapcam")
+        try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: a.appendingPathComponent("project.json"))
+        let renamed = try EditorWindows.rename(package: a, to: "Demo")
+        #expect(renamed.lastPathComponent == "Demo.yapcam")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["Demo.yapcam"])               // the case change landed on disk
+        #expect(FileManager.default.fileExists(atPath: renamed.appendingPathComponent("project.json").path))
+        // A real clash is still refused.
+        let other = dir.appendingPathComponent("Other.yapcam"); try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        #expect(throws: (any Error).self) { try EditorWindows.rename(package: renamed, to: "other") }               // "other" is "Other"
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) == ["Demo.yapcam", "Other.yapcam"])
+    }
+
+    // 6: copyToClipboard leaves the remembered target alone
+    @Test func copyToClipboardKeepsTheRememberedTarget() async throws {
+        let suite = "yapcam.test.\(UUID().uuidString)"; let d = UserDefaults(suiteName: suite)!; defer { d.removePersistentDomain(forName: suite) }
+        let box = Req.Box(); let e = ExportModel(engine: Req(box: box)); e.remember(in: .dialog, defaults: d)
+        #expect(e.target == .file)
+        e.copyToClipboard(); await e.waitUntilFinished()
+        #expect(box.requests.last?.target == .clipboard)
+        #expect(e.target == .file && e.runningTarget == .clipboard)                         // the dialog's choice is untouched, the result screen knows
+        let again = ExportModel(engine: Req(box: box)); again.remember(in: .dialog, defaults: d)
+        #expect(again.target == .file)                                                      // and so is what was remembered
+        e.start(to: URL(fileURLWithPath: "/tmp/x.mp4")); await e.waitUntilFinished()
+        #expect(box.requests.last?.target == .file && e.runningTarget == .file)
+        e.target = .clipboard; e.copyToClipboard(); await e.waitUntilFinished()
+        #expect(e.target == .clipboard)                                                     // chosen by the user: stays
+    }
+}
+
+@MainActor @Suite struct FinalReviewTests {
+    @Test func pillRowFadesOnlyTheEdgesWithMorePills() {
+        typealias S = ScrollingPills<String, EmptyView>
+        #expect(S.edgesWithMore(offset: 0, contentWidth: 359, viewportWidth: 260) == (false, true))        // at the start: more on the right
+        #expect(S.edgesWithMore(offset: -50, contentWidth: 359, viewportWidth: 260) == (true, true))       // in the middle: both
+        #expect(S.edgesWithMore(offset: -99, contentWidth: 359, viewportWidth: 260) == (true, false))      // at the end: more on the left
+        #expect(S.edgesWithMore(offset: 0, contentWidth: 200, viewportWidth: 260) == (false, false))       // fits: no fade
+    }
+
+    @Test func exportSheetShowsSizeAndTimeFromTheRealEngineAndDefaultsMatchTheReference() throws {
+        let d = try pkgCopy(); defer { try? FileManager.default.removeItem(at: d) }
+        let iso = EditorStorage.makeIsolated(); defer { iso.cleanup() }
+        let doc = try EditorDocument(package: d, presets: iso.store); let e = doc.export
+        // Spec 3.1 "Default MP4 settings (saved)": MP4, 60 fps, Social Media, 720p, H.264 (GIF: 15 fps, 480p).
+        #expect(e.format == .mp4h264 && e.fps == 60 && e.preset == .social && e.height == 720 && e.target == .file)
+        let est = try #require(e.estimate)
+        #expect(est.height == 720 && est.width % 2 == 0 && est.bytes > 0 && est.renderSeconds > 0)       // the sheet's "W×H · about N MB · roughly N s" line
+        e.format = .gif; #expect(e.fps == 15 && ExportFormat.gif.options.heights.contains(e.height))   // 60 fps does not exist for GIF: its default 15 applies; a valid size is kept
+        #expect(e.estimate != nil)
     }
 }

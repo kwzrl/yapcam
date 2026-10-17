@@ -29,26 +29,25 @@ import YapcamEditor
         return o.systemAudioApps.map { .applications(bundleIDs: $0) } ?? .allApplications
     }
 
-    static func captureOptions(for options: UIRecordingOptions) -> RecordingOptions {
+    static func captureOptions(for o: UIRecordingOptions) -> RecordingOptions {
         let target: CaptureTarget
-        switch options.target {
+        switch o.target {
         case .display(let d): target = .display(d)
         case .window(let w): target = .window(w)
         case .area(let d, let r): target = .area(display: d, rect: r)
         case .device(let id): target = .device(id)
         }
         return RecordingOptions(
-            target: target, systemAudio: options.systemAudio, microphoneID: options.microphoneID,
-            cameraID: options.cameraID, recordKeystrokes: options.recordKeystrokes, maxFPS: options.maxFPS,
-            excludeYapcamWindows: true, hideDesktopIcons: options.hideDesktopIcons,
-            systemAudioSelection: selection(for: options), cameraMaxResolution: options.cameraMaxResolution,
-            outputDirectory: options.outputDirectory)
+            target: target, systemAudio: o.systemAudio, microphoneID: o.microphoneID,
+            cameraID: o.cameraID, recordKeystrokes: o.recordKeystrokes, maxFPS: o.maxFPS,
+            excludeYapcamWindows: true, hideDesktopIcons: o.hideDesktopIcons,
+            systemAudioSelection: selection(for: o), cameraMaxResolution: o.cameraMaxResolution,
+            outputDirectory: o.outputDirectory)
     }
 
     func preflight(_ o: UIRecordingOptions) async -> [PreflightIssue] {
         guard let sources = try? await CaptureSources.load(includeWindowThumbnails: false) else { return [] }
-        let options = Self.captureOptions(for: o)
-        return CapturePreflight.check(options: options, sources: sources).map { PreflightIssue($0) }
+        return CapturePreflight.check(options: Self.captureOptions(for: o), sources: sources).map { PreflightIssue($0) }
     }
 
     static func map(_ error: Error) -> EngineError {

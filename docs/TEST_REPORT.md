@@ -6,7 +6,30 @@ Build and signing setup: see `docs/SETUP.md` (`scripts/setup-signing.sh` creates
 "Yapcam Dev Signing" identity; `scripts/build-app.sh` builds and signs `build/Yapcam.app`).
 A fresh clone builds without manual steps (Lead check 05:05, main aa70d91).
 
-## 0. Release candidate 0.9.0 summary (2026-10-16, Lead)
+## 0. Release candidate 0.10.0 summary (2026-10-17, Lead)
+
+Build under test: main `fa475e6`, package `build/release/Yapcam-0.10.0-705.dmg`
+(SHA-256 `b60e10f02a0f18bf22404e9f4a6a245798ffdff0aaf3cf9e3d12ef5f0206e60b`), Mac mini M4, macOS 26.3,
+one 1680×1050 non-Retina display, no camera, no microphone. Signed "Yapcam Dev Signing", hardened
+runtime, entitlements camera + audio input only, not timestamped, not notarized (NOT DISTRIBUTABLE).
+Two unsigned builds are bit-identical; no personal paths.
+
+| Check | Result |
+|---|---|
+| Rust (core) | 134 passed, 1 ignored |
+| XCTest | 277, 16 skipped, 0 failures |
+| Swift Testing | 751 tests in 156 suites, all passed |
+| Strict Metal render suite (release, `YAPCAM_REQUIRE_RENDER_HARDWARE=1`, main abe4e6a) | 252, 10 skipped, 0 failures |
+| gitleaks 6d6e873..fa475e6 | no leaks |
+| Screen Studio 4.0.4 parity (qa matrix, code + tests, not live) | 127/129 in scope match, 6 out of scope |
+| DMG launch, programmatic (copy of the app from the DMG) | `--editor-export-selftest`: 1728×1080 H.264 + AAC, 8.13 s, PASS; `--ui-record-selftest`: recording ok; after-recording `widget` shows the quick export widget, `create` opens the editor in front |
+| Review round R5 (independent read of 6d6e873..abe4e6a) | 4 findings (hardware-encoding switch only in quick export, keyframed mask trim/move rejected, lens zoom + any highlight failed, static-frame heartbeat could drop a real frame) + 2 minor; all fixed with regression tests |
+
+Not done for 0.10.0: real mouse/keyboard use, camera, microphone, Retina/multi-display, first install on
+another Mac, notarization, F17/F18 native re-measurement (blocked: the user's Yapcam instance was running
+and must not be quit), F16 live re-run (same reason).
+
+## 0b. Release candidate 0.9.0 summary (2026-10-16, Lead)
 
 Build under test: main `7e3af60` (code = `4f97d8d` + docs), Mac mini M4, macOS 26.3, one 1680×1050
 non-Retina display, no camera, no microphone. Signed "Yapcam Dev Signing", not notarized.
@@ -40,7 +63,7 @@ Status 2026-10-15 ~21:05, main 97b9d82 (Mac mini M4, 1680x1050, signed build, al
 Run 2026-10-15 21:05 on main 97b9d82 outside any sandbox (machine under load: load average about 6 from other teams' runs).
 | Suite | Command | Result | Skips (why) |
 |---|---|---|---|
-| Rust core | `CARGO_BUILD_JOBS=4 cargo test --manifest-path core/Cargo.toml` | 100 passed, 0 failed | 1 ignored (intentional) |
+| Rust core | core rebuilt with scripts/build-core.sh for the run; cargo tests not re-run by qa | Lead reports 133 |
 | Swift, whole package | `swift test --disable-sandbox -j 4` | XCTest 207 run, 0 failures; Swift Testing 501 tests / 99 suites passed; 40 s + 60 s | 10 XCTest skipped (live tests needing `YAPCAM_LIVE_PACKAGE`, hardware gates) |
 | Render on Metal (strict) | `YAPCAM_REQUIRE_RENDER_HARDWARE=1 swift test --filter YapcamRenderTests` | 86/86 (Lead run 03:15) | none |
 | E2E pipeline (fixture) | `scripts/qa/run-e2e.sh` | 11/11 | - |
@@ -208,6 +231,21 @@ The signed app was NOT launched: a Yapcam instance of the user (pid 9035) was ru
 Also run: `swift test --filter Round4Tests` (3 tests) green; FEATURES.md updated (GAP-ED-16, CUR-06, CUR-17 verified; GAP-RND-9, GAP-UI-10 integrated; GAP-RND-4 stays partial; counts: verified 29, integrated 70, partial 7).
 Still not done (no real input / hardware): pointer-driven editor flows (mask handles, carousel, settings), area drag, VoiceOver, permission loss, camera and microphone.
 
+## Round 5 (2026-10-17, night): parity pass on main a12448c, nothing live
+Environment: Mac mini M4, debug build, merged tree abe4e6a, Rust core rebuilt and test bundle relinked. The user's Yapcam instance was running, so no app was launched (no self-test, no hotkeys).
+
+| What | How | Result |
+|---|---|---|
+| Swift Testing | `swift test --disable-sandbox -j 6` on a12448c | 747 tests in 155 suites passed |
+| XCTest incl. E2E Round4Tests (blur, cursor sets, VFR) | same run | 277 executed, 0 failures, 16 skipped |
+| Rust core | core rebuilt with scripts/build-core.sh for the run; cargo tests not re-run by qa | Lead reports 133 |
+| Parity matrix | 135 rows from reference-spec + website features, states from code reading and the teams' R5 tables | 127 match, 2 gaps, 6 out of scope (re-verified against owners' W3 evidence) |
+| Privacy scan | scripts/qa/privacy-scan.sh | ui test file Round5Tests.swift uses fake /Users/a paths (false positive, request to ui) |
+
+Parity score (match/total): Recording flow 41/44, Settings 7/9, Editor 49/50, Project/timeline 6/6, Export 9/10, Project handling 6/6, Website 9/10; all 127/135 (127/129 without out-of-scope rows). Row-by-row evidence (file:line, owner tests) in docs/status/qa.md; the first recount (117) read legacy serde defaults instead of new-project factory values. "Match" is a code/test reading, not user verification.
+
+Not verified: any live app behaviour, hardware (camera, microphone), real input, VoiceOver, Screen Studio side-by-side, F16, F17 (p95 232 ms vs 150 ms), F18 (4K 0.98x vs 1.3x), the HW acceleration toggle (stored, not wired).
+
 ## Update log (keep current with each Lead integration)
 | Date | Main | What changed in this report |
 |---|---|---|
@@ -228,3 +266,5 @@ Still not done (no real input / hardware): pointer-driven editor flows (mask han
 
 - 2026-10-16: Round 3 section added (programmatic only; real-input tests not possible, QADriver never granted).
 - 2026-10-17: Round 4 section added (blur, cursor sets, VFR, autosave/queue unit tests; F16 and F17/F18 not re-measured, reasons in the table).
+
+- 2026-10-17: Round 5 section added (parity matrix, suites on a12448c, nothing live).

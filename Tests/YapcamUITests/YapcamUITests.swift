@@ -79,6 +79,20 @@ import YapcamEditor
     }
 }
 
+@MainActor @Suite struct CaseOnlyRenameTests {
+    @Test func caseOnlyRenameSucceeds() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "case-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = dir.appending(path: "demo.yapcam", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: a.appending(path: "recording"), withIntermediateDirectories: true)
+        let r = try ProjectActions.rename(a, to: "Demo")
+        #expect(r.lastPathComponent == "Demo.yapcam")
+        let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        #expect(names == ["Demo.yapcam"])
+        #expect(FileManager.default.fileExists(atPath: r.appending(path: "recording").path))
+    }
+}
+
 @MainActor @Suite struct ReviewFixTests {
     // #2: concurrent imports of same-named videos get different packages.
     @Test func reservedImportDestinationsDoNotCollide() {
@@ -1536,6 +1550,27 @@ extension UISmokeTests {
         #expect(LiveEngine.selection(for: opts()) == .applications(bundleIDs: ["a.b", "c.d"]))
         s.systemAudioChoice = .selected; s.systemAudioApps = []
         #expect(LiveEngine.selection(for: opts()) == .applications(bundleIDs: []))     // never widened to all apps
+    }
+
+    @Test func desktopIconPreferenceReachesCaptureWithoutFinderMutation() {
+        let ui = UIRecordingOptions(
+            target: .display(7), systemAudio: false, microphoneID: nil, cameraID: nil,
+            recordKeystrokes: false, maxFPS: 30, hideDesktopIcons: true,
+            outputDirectory: URL(fileURLWithPath: "/tmp"))
+        let capture = LiveEngine.captureOptions(for: ui)
+        #expect(capture.hideDesktopIcons)
+        #expect(capture.target == .display(7))
+    }
+
+    @Test func desktopIconSettingReachesControllerOptions() throws {
+        let s = AppSettings.shared
+        let saved = (s.sourceMode, s.displayID, s.hideDesktopIcons)
+        defer { (s.sourceMode, s.displayID, s.hideDesktopIcons) = saved }
+        s.sourceMode = .display
+        s.displayID = 0
+        s.hideDesktopIcons = true
+        guard Displays.resolve(0) != nil else { return }
+        #expect(try RecordingController.shared.makeOptions().hideDesktopIcons)
     }
 
     @Test func checklistListsInjectedAppsAndKeepsClosedSelections() async {

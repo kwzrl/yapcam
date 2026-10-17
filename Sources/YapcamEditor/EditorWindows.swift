@@ -28,6 +28,9 @@ public enum EditorAppearance: String, CaseIterable, Sendable {
 
     /// Settings > "Autosave while editing" (ui). When false the editor saves only on ⌘S and when the window closes.
     nonisolated(unsafe) public static var autosaveEnabled = true
+    /// Settings > Advanced > "Disable hardware-accelerated encoding" (ui), inverted: true = hardware encoder (the default).
+    /// Read when an export starts, for the picker, ⌥⌘S, ⌥⌘C and every other export of the editor.
+    nonisolated(unsafe) public static var hardwareEncodingEnabled: () -> Bool = { true }
     /// Settings > Experimental > variable frame rate for MP4/MOV (ui). Read when an export starts.
     nonisolated(unsafe) public static var variableFrameRate: () -> Bool = { false }
 
@@ -151,5 +154,57 @@ public enum EditorAppearance: String, CaseIterable, Sendable {
         catch {
             let a = NSAlert(error: error); a.messageText = "Couldn't relink"; a.runModal()
         }
+    }
+}
+
+// MARK: renaming a project from the editor's title
+
+extension EditorWindows {
+    /// The app may take over renaming (to keep its recent-projects list in step); it gets the package and the cleaned name
+    /// and returns the renamed package. Without it the editor renames the package folder itself.
+    nonisolated(unsafe) public static var renameHandler: (@MainActor (URL, String) throws -> URL)?
+
+    /// Characters a project name may not contain are dropped; the result is trimmed and at most 120 characters.
+    public static func sanitizedProjectName(_ raw: String) -> String {
+        let bad = CharacterSet(charactersIn: "/:\\").union(.controlCharacters).union(.newlines)
+        let cleaned = raw.unicodeScalars.filter { !bad.contains($0) }.map(String.init).joined()
+        var name = cleaned.trimmingCharacters(in: .whitespaces)
+        while name.hasPrefix(".") { name.removeFirst() }
+        return String(name.prefix(120))
+    }
+
+    /// Renames `package` (keeping its extension). An open editor for it is closed first (saving), and reopened on the new name.
+    /// Throws when the name is empty or already taken; nothing changes then.
+    @discardableResult
+    public static func rename(package: URL, to raw: String) throws -> URL {
+        let name = sanitizedProjectName(raw)
+        guard !name.isEmpty else { throw NSError(domain: "Yapcam", code: 1, userInfo: [NSLocalizedDescriptionKey: "The project needs a name."]) }
+        let ext = package.pathExtension.isEmpty ? "yapcam" : package.pathExtension
+        let target = package.deletingLastPathComponent().appendingPathComponent(name).appendingPathExtension(ext)
+        if target.standardizedFileURL == package.standardizedFileURL { return package }
+        // "demo" → "Demo" on a case-insensitive volume names the same folder: that is a rename, not a name clash.
+        let sameItem: Bool = {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: target.path),
+                  let a = (try? fm.attributesOfItem(atPath: package.path))?[.systemFileNumber] as? NSNumber,
+                  let b = (try? fm.attributesOfItem(atPath: target.path))?[.systemFileNumber] as? NSNumber else { return false }
+            return a == b
+        }()
+        if FileManager.default.fileExists(atPath: target.path) && !sameItem {
+            throw NSError(domain: "Yapcam", code: 2, userInfo: [NSLocalizedDescriptionKey: "A project named “\(name)” already exists in this folder."])
+        }
+        if let renameHandler { return try renameHandler(package, name) }
+        let wasOpen = isOpen(package: package)
+        if wasOpen { close(package: package) }
+        do {
+            if sameItem {                 // through a temporary name, so the case change really lands on disk
+                let temp = package.deletingLastPathComponent().appendingPathComponent(".rename-\(UUID().uuidString)").appendingPathExtension(ext)
+                try FileManager.default.moveItem(at: package, to: temp)
+                do { try FileManager.default.moveItem(at: temp, to: target) } catch { try? FileManager.default.moveItem(at: temp, to: package); throw error }
+            } else { try FileManager.default.moveItem(at: package, to: target) }
+        }
+        catch { if wasOpen { open(package: package) }; throw error }
+        if wasOpen { open(package: target) }
+        return target
     }
 }
