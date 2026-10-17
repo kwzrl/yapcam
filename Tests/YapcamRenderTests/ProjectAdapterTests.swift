@@ -239,7 +239,7 @@ final class ProjectAdapterTests: XCTestCase {
         let reopened=try Project.open(package: package)
         XCTAssertEqual(try reopened.renderEffects(atNs: 0,canvasSize: canvas).configuration,selected)
         try project.apply(.set(path: "cursor.always_default",value: .bool(true)))
-        var expected=selected; expected.cursorStyle = .arrow
+        var expected=selected; expected.cursorStyle = .arrow; expected.cursorAlwaysUseDefault = true
         XCTAssertEqual(try project.renderEffects(atNs: 0,canvasSize: canvas).configuration,expected)
         XCTAssertEqual(try frozen.renderEffects(atNs: 0,canvasSize: canvas).configuration,selected)
         try project.undo()
