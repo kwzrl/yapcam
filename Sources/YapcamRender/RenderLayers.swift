@@ -49,6 +49,11 @@ public struct RenderConfiguration: Sendable, Equatable {
     /// Evaluated button/pulse state independent of the optional click-ring effect.
     /// nil preserves older Core's click_progress feedback when available.
     public var cursorPressed: Bool? = nil
+    /// Replace only positively identified, enlarged low-resolution standard art.
+    /// Unknown/custom recorded cursors remain untouched.
+    public var cursorUseDefaultIfAppHasLowResolution = true
+    /// Explicit evaluated override; separate from legacy style for Original art.
+    public var cursorAlwaysUseDefault = false
     public var cursorRotationRadians: Float = 0
     /// nil preserves custom-source legacy frame.motion_blur; Core supplies evaluated values.
     public var zoomMotionBlur: Float? = nil
