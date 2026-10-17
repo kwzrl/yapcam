@@ -35,6 +35,7 @@ import Testing
     #expect(!policy.excludesApplication(bundleID: "com.apple.TextEdit", processID: 400))
     #expect(policy.keepsWindow(bundleID: "com.apple.finder", processID: 200, layer: Int(CGWindowLevelForKey(.normalWindow))))
     #expect(!policy.keepsWindow(bundleID: "com.apple.finder", processID: 200, layer: Int(CGWindowLevelForKey(.desktopIconWindow))))
+    #expect(!policy.keepsWindow(bundleID: "com.apple.finder", processID: 200, layer: Int(CGWindowLevelForKey(.floatingWindow))))
     #expect(!policy.keepsWindow(bundleID: "mov.yapcam.Yapcam", processID: 100, layer: 0))
 }
 

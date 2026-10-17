@@ -36,6 +36,16 @@ import YapcamEditor
             recordKeystrokes: false, maxFPS: 60, outputDirectory: URL(filePath: "/tmp")))
         await #expect(throws: EngineError.self) { try await s.start() }
     }
+    @Test func desktopIconChoiceIsForwardedToCaptureWithoutFinderMutation() {
+        let ui = UIRecordingOptions(
+            target: .area(display: 7, rect: CGRect(x: 10, y: 20, width: 800, height: 450)),
+            systemAudio: false, microphoneID: nil, cameraID: nil,
+            recordKeystrokes: false, maxFPS: 30, hideDesktopIcons: true,
+            outputDirectory: URL(filePath: "/tmp"))
+        let capture = LiveEngine.captureOptions(for: ui)
+        #expect(capture.hideDesktopIcons)
+        #expect(capture.target == .area(display: 7, rect: CGRect(x: 10, y: 20, width: 800, height: 450)))
+    }
 }
 
 @MainActor @Suite struct PermissionTests {

@@ -141,7 +141,7 @@ Tabs: **General**, **Recording**, **Editing**, **Quick export**, **Shortcuts**, 
 - **Editing**: Use last project settings as default for new recordings, autosave every 30 s, Save presets in.
 - **Quick export**: format, resolution, frame rate, compression, codec, audio; the widget toggle; the after-recording action.
 - **Shortcuts**: *Recording* (rebindable; "Not able to register" when macOS refuses a combination) and *Editing* (the editor's fixed keys, for reference).
-- **Experimental**: variable frame rate export. **Advanced**: frame-rate cap, hide desktop icons (restarts Finder briefly and restores icons afterwards, even after a crash **(untested live)**), reset picker position, onboarding, diagnostics, logs.
+- **Experimental**: variable frame rate export. **Advanced**: frame-rate cap, hide desktop icons in display/area recordings through the capture filter (Finder and the desktop are unchanged; **untested live**), reset picker position, onboarding, diagnostics, logs.
 
 ## Editing basics
 

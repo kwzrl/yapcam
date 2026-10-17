@@ -20,6 +20,7 @@ struct UIRecordingOptions {
     var cameraMaxResolution: CameraMaxResolution = .hd1080
     var recordKeystrokes: Bool
     var maxFPS: Int
+    var hideDesktopIcons: Bool = false
     var outputDirectory: URL
 }
 

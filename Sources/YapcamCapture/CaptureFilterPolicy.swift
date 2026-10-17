@@ -22,7 +22,7 @@ struct CaptureFilterPolicy {
         // Finder windows as exceptions to excluding its desktop surfaces.
         guard options.hideDesktopIcons, bundleID == "com.apple.finder",
               !(options.excludeYapcamWindows && processID == ownProcessID) else { return false }
-        return layer >= Int(CGWindowLevelForKey(.normalWindow))
+        return layer == Int(CGWindowLevelForKey(.normalWindow))
     }
 
     func filter(display: SCDisplay, content: SCShareableContent) -> SCContentFilter {

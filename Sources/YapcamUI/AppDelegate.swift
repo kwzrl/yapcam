@@ -84,7 +84,7 @@ import YapcamEditor
         bindShortcuts()
 
         ToolbarPanelController.shared.show()
-        DesktopIcons.restoreIfNeeded()
+        DesktopIcons.restoreLegacyStateIfNeeded()
         installTranscriber()
         PresetsFolder.apply(AppSettings.shared.presetsDirectory)
         EditorHooks.install(AppSettings.shared)
@@ -110,7 +110,6 @@ import YapcamEditor
 
     func applicationWillTerminate(_ notification: Notification) {
         EditorWindows.saveAll()
-        DesktopIcons.restoreIfNeeded()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
