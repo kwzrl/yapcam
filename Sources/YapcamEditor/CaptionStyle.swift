@@ -3,7 +3,7 @@ import SwiftUI
 /// Caption look as in the reference: size as a fraction of the output height (0.05–0.125), Dark or Light text,
 /// bottom or centered position. Applies to every caption and is remembered for new ones.
 public struct CaptionLook: Equatable, Sendable {
-    public var size = 0.07           // fraction of the output height
+    public var size = 0.05           // fraction of the output height (reference default; core caption_defaults ratio .05)
     public var light = false         // false: white text on a dark plate, true: dark text on a light plate
     public var center = false        // false: bottom, true: centered
     public static let sizeRange = 0.05...0.125
@@ -13,7 +13,9 @@ public struct CaptionLook: Equatable, Sendable {
 extension CaptionLook {
     func apply(to t: TextItem, outputHeight h: Double) -> TextItem {
         var t = t
-        t.fontSize = min(max(size, Self.sizeRange.lowerBound), Self.sizeRange.upperBound) * h
+        let ratio = min(max(size, Self.sizeRange.lowerBound), Self.sizeRange.upperBound)
+        t.fontSize = ratio * h
+        t.extraStyle["font_size_ratio"] = .number(ratio)     // core scales with the canvas; the pixel size above is the fallback
         t.color = light ? [0.08, 0.08, 0.08, 1] : [1, 1, 1, 1]
         t.background = light ? [1, 1, 1, 0.88] : [0, 0, 0, 0.65]
         let boxH = max(t.rect[3], 0.12)
@@ -63,40 +65,28 @@ extension EditorModel {
 
 struct CaptionStyleControls: View {
     @ObservedObject var model: EditorModel
-    @State private var size = 0.07
+    @State private var size = 0.05
     var body: some View {
         let look = model.captionLook
-        LabeledContent("Size") {
+        SliderRow("Size") {
             HStack {
                 Slider(value: $size, in: CaptionLook.sizeRange) { e in if !e { var l = look; l.size = size; model.setCaptionLook(l) } }
                     .accessibilityLabel("Caption size").accessibilityValue(String(format: "%.1f percent of the height", size * 100))
                 Text(String(format: "%.1f%%", size * 100)).monospacedDigit().frame(width: 46, alignment: .trailing)
             }
         }
-        Picker("Color", selection: Binding(get: { look.light }, set: { v in var l = look; l.light = v; model.setCaptionLook(l) })) {
-            Text("Dark").tag(false); Text("Light").tag(true)
-        }.pickerStyle(.segmented)
-        Picker("Position", selection: Binding(get: { look.center }, set: { v in var l = look; l.center = v; model.setCaptionLook(l) })) {
-            Text("Bottom").tag(false); Text("Center").tag(true)
-        }.pickerStyle(.segmented)
-        Picker("Font", selection: Binding(get: { model.captionTypographyValue("font_family", default: "sans") }, set: { model.setCaptionTypography("font_family", $0) })) {
-            Text("Sans").tag("sans"); Text("Serif").tag("serif"); Text("Mono").tag("mono")
-        }
-        Picker("Reveal", selection: Binding(get: { model.captionTypographyValue("reveal", default: "line") }, set: { model.setCaptionTypography("reveal", $0) })) {
-            Text("Whole line").tag("line"); Text("Word by word").tag("word")
-        }.pickerStyle(.segmented)
-        Picker("Growth", selection: Binding(get: { model.captionTypographyValue("growth", default: "full") }, set: { model.setCaptionTypography("growth", $0) })) {
-            Text("Full box").tag("full"); Text("Expanding").tag("expanding"); Text("Centered").tag("centered")
-        }
-        Picker("Entrance", selection: Binding(get: { model.captionTypographyValue("entrance", default: "appear") }, set: { model.setCaptionTypography("entrance", $0) })) {
-            Text("Appear").tag("appear"); Text("Fade").tag("fade"); Text("Slide").tag("slide")
-        }
+        LabeledPills("Color", selection: Binding(get: { look.light }, set: { v in var l = look; l.light = v; model.setCaptionLook(l) }), options: [("Dark", false), ("Light", true)])
+        LabeledPills("Position", selection: Binding(get: { look.center }, set: { v in var l = look; l.center = v; model.setCaptionLook(l) }), options: [("Bottom", false), ("Center", true)])
+        LabeledPills("Font", selection: Binding(get: { model.captionTypographyValue("font_family", default: "sans") }, set: { model.setCaptionTypography("font_family", $0) }), options: [("Sans", "sans"), ("Serif", "serif"), ("Mono", "mono")])
+        LabeledPills("Reveal", selection: Binding(get: { model.captionTypographyValue("reveal", default: "line") }, set: { model.setCaptionTypography("reveal", $0) }), options: [("Whole line", "line"), ("Word by word", "word")])
+        LabeledPills("Growth", selection: Binding(get: { model.captionTypographyValue("growth", default: "full") }, set: { model.setCaptionTypography("growth", $0) }), options: [("Full box", "full"), ("Expanding", "expanding"), ("Centered", "centered")])
+        LabeledPills("Entrance", selection: Binding(get: { model.captionTypographyValue("entrance", default: "appear") }, set: { model.setCaptionTypography("entrance", $0) }), options: [("Appear", "appear"), ("Fade", "fade"), ("Slide", "slide")])
         CaptionLanguageField(model: model)
         .onAppear { size = look.size }
     }
 }
 
-/// Caption language tag ("auto" or e.g. "en-US"); core validates the tag, the speech service decides what it can recognise.
+/// Caption language tag ("auto" or e.g. "en-US"); core validates the tag, the speech service decides what it can recognize.
 struct CaptionLanguageField: View {
     @ObservedObject var model: EditorModel
     @State private var text = "auto"

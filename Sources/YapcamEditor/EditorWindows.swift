@@ -2,14 +2,28 @@ import SwiftUI
 import AppKit
 import YapcamCore
 
+/// Editor appearance: dark by default, like the reference editor; ui offers it in Settings (Editing).
+public enum EditorAppearance: String, CaseIterable, Sendable {
+    case dark, light, system
+    public var label: String { switch self { case .dark: "Dark"; case .light: "Light"; case .system: "Match system" } }
+    public var nsAppearance: NSAppearance? {
+        switch self { case .dark: NSAppearance(named: .darkAqua); case .light: NSAppearance(named: .aqua); case .system: nil }
+    }
+}
+
 @MainActor public enum EditorWindows {
+    /// Applied to editor windows when they open and live to the open ones when changed (`applyAppearance()`).
+    nonisolated(unsafe) public static var appearance: EditorAppearance = .dark { didSet { MainActor.assumeIsolated { applyAppearance() } } }
+    /// Re-applies `appearance` to every open editor window.
+    public static func applyAppearance() { controllers.values.forEach { $0.window?.appearance = appearance.nsAppearance } }
+
     private static var controllers: [String: EditorWindowController] = [:]
     /// Set by the app (it links YapcamCapture): runs on-device transcription for a package and returns the
     /// RecordingTranscript JSON (also written to recording/transcript.json). Nil → captions can only use an existing transcript.
     nonisolated(unsafe) public static var transcriber: (@Sendable (URL) async throws -> Data)?
     /// Same, with the editor's keyterms and language (capture: `contextualStrings`, locale). Preferred over `transcriber` when set.
     nonisolated(unsafe) public static var transcriberWithOptions: (@Sendable (URL, TranscriptionOptions) async throws -> Data)?
-    /// Languages the on-device recogniser supports (from `SFSpeechRecognizer.supportedLocales()`); nil → only "Auto" is offered.
+    /// Languages the on-device recognizer supports (from `SFSpeechRecognizer.supportedLocales()`); nil → only "Auto" is offered.
     nonisolated(unsafe) public static var languageProvider: (@Sendable () -> [TranscriptionLanguage])?
 
     /// Settings > "Autosave while editing" (ui). When false the editor saves only on ⌘S and when the window closes.
@@ -54,6 +68,25 @@ import YapcamCore
         guard let c = controllers[package.standardizedFileURL.path] else { return false }
         c.window?.close(); return true
     }
+    /// Asks the editor showing `package` to confirm moving the recording to the Trash (File menu item of the app).
+    @discardableResult
+    public static func requestTrash(package: URL) -> Bool {
+        guard let c = controllers[package.standardizedFileURL.path] else { return false }
+        c.editorDocument.model.trashRequested = true; return true
+    }
+    /// Same for the editor window that is currently key. Returns false when none is.
+    @discardableResult
+    public static func requestTrashOfKeyEditor() -> Bool {
+        guard let c = controllers.values.first(where: { $0.window?.isKeyWindow == true }) else { return false }
+        c.editorDocument.model.trashRequested = true; return true
+    }
+    /// The model of the editor window that is key now (nil when none): the app's Edit menu and shortcuts talk to it.
+    public static var keyModel: EditorModel? { controllers.values.first { $0.window?.isKeyWindow == true }?.editorDocument.model }
+    /// Opens the crop popover of the key editor (File > Crop recorded area…). False when no editor is key.
+    @discardableResult public static func requestCropOfKeyEditor() -> Bool {
+        guard let m = keyModel else { return false }
+        m.cropRequested = true; return true
+    }
     public static func isOpen(package: URL) -> Bool { controllers[package.standardizedFileURL.path] != nil }
 
     /// Flushes pending edits in every open editor (call from applicationWillTerminate).
@@ -76,6 +109,7 @@ import YapcamCore
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = document.title
+        window.appearance = EditorWindows.appearance.nsAppearance
         window.contentView = NSHostingView(rootView: EditorView(document: document))
         window.setFrameAutosaveName("YapcamEditor")
         window.center()

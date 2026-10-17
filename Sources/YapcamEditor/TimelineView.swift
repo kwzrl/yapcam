@@ -57,6 +57,7 @@ struct TimelineView: View {
     private enum DragKind {
         case scrub
         case inert
+        case zoomCreate(startNs: Int64)
         case zoomMove(id: String, grabOffsetNs: Int64)
         case zoomStart(id: String)
         case zoomEnd(id: String)
@@ -77,6 +78,7 @@ struct TimelineView: View {
                         .offset(x: g.x(forNs: ns) - 2, y: 1).allowsHitTesting(false)
                         .accessibilityLabel("Marker at \(formatTimecode(ns))")
                 }
+                outsideEnd(g, contentW: contentW)
                 clipTrack(g)
                 zoomTrack(g)
                 if layout.lanes.contains(.typing) { typingLane(g) }
@@ -98,9 +100,31 @@ struct TimelineView: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Timeline")
         }
-        .background(GeometryReader { p in Color.clear.onAppear { viewportWidth = p.size.width }
-            .onChange(of: p.size.width) { _, w in viewportWidth = w } })
+        .background(GeometryReader { p in Color.clear.onAppear { viewportChanged(p.size.width) }
+            .onChange(of: p.size.width) { _, w in viewportChanged(w) } })
         .background(Color(nsColor: .controlBackgroundColor))
+        .task(id: model.revision) {
+            try? await Task.sleep(for: .milliseconds(120))
+            if !Task.isCancelled { await model.refreshWaveform() }
+        }
+    }
+
+    /// Remembers the visible width; the first real width fits the whole project with a small margin.
+    private func viewportChanged(_ w: CGFloat) {
+        viewportWidth = w
+        // Content is the fitted width plus 40 pt of scroll margin; fitting to (w − 16) makes it exactly the viewport (no scrollbar).
+        model.timelineViewportWidth = Double(w) - 16
+        if !model.timelineFitted, w > 100 { model.timelineFitted = true; model.fitTimeline(width: Double(w) - 16) }
+    }
+
+    /// Time after the project end: lanes stop there, the ruler goes on, and this dimmed area says "outside".
+    private func outsideEnd(_ g: TimelineGeometry, contentW: CGFloat) -> some View {
+        let x = g.x(forNs: model.durationNs)
+        return Rectangle().fill(Color.primary.opacity(0.06))
+            .overlay(alignment: .leading) { Rectangle().fill(Color.primary.opacity(0.25)).frame(width: 1) }
+            .frame(width: max(contentW - x, 0), height: max(layout.totalHeight - TimelineLayout.rulerHeight, 0))
+            .offset(x: x, y: TimelineLayout.rulerHeight)
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 
     // x positions use scrollOffsetPx = 0 inside the scroll view (scrolling is native).
@@ -112,11 +136,21 @@ struct TimelineView: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(Color.accentColor.opacity(selected ? 0.55 : 0.28))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(selected ? 1 : 0.5), lineWidth: selected ? 2 : 1))
-                .overlay(alignment: .leading) {
+                .overlay(alignment: .topLeading) {
+                    if model.showWaveform && !model.waveform.isEmpty {
+                        WaveformLayer(points: model.waveform, geometry: g, width: g.contentWidth(durationNs: model.durationNs) + 40, height: TimelineLayout.clipTrackHeight, smooth: model.smoothWaveform)
+                            .offset(x: -x).frame(width: max(w - 1, 1), height: TimelineLayout.clipTrackHeight, alignment: .topLeading).clipped()
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    // Label on its own small backing, above the waveform (which is drawn below it at low opacity).
                     HStack(spacing: 4) {
-                        Text(clipLabel(entry.clip)).font(.callout.weight(.medium))
+                        Text(clipLabel(entry.clip)).font(.caption.weight(.semibold))
                         if entry.clip.speed != 1 { Text(String(format: "%.2g×", entry.clip.speed)).font(.caption2).foregroundStyle(.secondary) }
-                    }.padding(.leading, 8).lineLimit(1)
+                    }
+                    .lineLimit(1).padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 4))
+                    .foregroundStyle(.white).padding(4)
                 }
                 .frame(width: max(w - 1, 1), height: TimelineLayout.clipTrackHeight)
                 .offset(x: x, y: layout.clipTop)
@@ -137,7 +171,16 @@ struct TimelineView: View {
     private func zoomTrack(_ g: TimelineGeometry) -> some View {
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04))
+                .overlay { if model.zooms.isEmpty && model.zoomCreatePreview == nil {
+                    Text("Click or drag to add zoom on cursor").font(.caption).foregroundStyle(.secondary)
+                } }
                 .frame(width: g.contentWidth(durationNs: model.durationNs), height: TimelineLayout.zoomTrackHeight)
+            if let p = model.zoomCreatePreview {
+                RoundedRectangle(cornerRadius: 6).strokeBorder(Color.purple, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    .background(Color.purple.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+                    .frame(width: max(g.contentWidth(durationNs: p.end - p.start), 2), height: TimelineLayout.zoomTrackHeight - 4)
+                    .offset(x: g.x(forNs: p.start), y: 2).allowsHitTesting(false)
+            }
             ForEach(model.zooms) { z in
                 let selected = model.selection == .zoom(z.id) || model.extraZoomSelection.contains(z.id)
                 let tint: Color = z.mode == .auto ? .purple : .orange
@@ -150,8 +193,7 @@ struct TimelineView: View {
                         Label(String(format: "%.1fx · ", z.scale).replacingOccurrences(of: ".0x", with: "x") + (z.mode == .auto ? "Auto" : "Manual"), systemImage: "plus.magnifyingglass")
                             .font(.caption2.weight(.medium)).labelStyle(.titleAndIcon).padding(.leading, 8).lineLimit(1)
                     }
-                    .overlay(alignment: .leading) { Capsule().fill(tint).frame(width: 3, height: 16).padding(.leading, 2).opacity(selected ? 1 : 0) }
-                    .overlay(alignment: .trailing) { Capsule().fill(tint).frame(width: 3, height: 16).padding(.trailing, 2).opacity(selected ? 1 : 0) }
+                    .modifier(TrimHandles(tint: tint, selected: selected))
                     .frame(width: w, height: TimelineLayout.zoomTrackHeight - 4)
                     .offset(x: g.x(forNs: r.start), y: 2)
                     .accessibilityElement(children: .ignore)
@@ -170,13 +212,15 @@ struct TimelineView: View {
             .offset(y: top)
     }
 
-    private func rangeChip(_ g: TimelineGeometry, key: String, span: TimeSpan, top: CGFloat, tint: Color, title: String, sel: EditorSelection) -> some View {
+    private func rangeChip(_ g: TimelineGeometry, key: String, span: TimeSpan, top: CGFloat, tint: Color, title: String, sel: EditorSelection, enabled: Bool = true) -> some View {
         let selected = model.selection == sel
         let r = model.zoomPreview[key] ?? (span.startNs, span.endNs)
         return RoundedRectangle(cornerRadius: 6)
             .fill(tint.opacity(selected ? 0.6 : 0.32))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(tint.opacity(selected ? 1 : 0.6), lineWidth: selected ? 2 : 1))
-            .overlay(alignment: .leading) { Text(title).font(.caption2.weight(.medium)).lineLimit(1).padding(.leading, 8) }
+            .overlay(alignment: .leading) { Text(title).font(.caption2.weight(.medium)).lineLimit(1).padding(.leading, 12) }
+            .modifier(TrimHandles(tint: tint, selected: selected))
+            .opacity(enabled ? 1 : 0.4)
             .frame(width: max(g.contentWidth(durationNs: r.1 - r.0), 6), height: TimelineLayout.laneHeight - 4)
             .offset(x: g.x(forNs: r.0), y: top + 2)
             .accessibilityElement(children: .ignore)
@@ -211,7 +255,7 @@ struct TimelineView: View {
             laneBackground(g, top: layout.cameraTop, label: "")
             ForEach(model.layouts) { l in
                 rangeChip(g, key: l.id, span: TimeSpan(startNs: l.startNs, endNs: l.endNs), top: layout.cameraTop, tint: .teal,
-                          title: layoutModes.first { $0.value == l.mode }?.label ?? l.mode, sel: .layout(l.id))
+                          title: (layoutModes.first { $0.value == l.mode }?.label ?? l.mode) + (l.enabled ? "" : " (off)"), sel: .layout(l.id), enabled: l.enabled)
             }
         }
     }
@@ -221,7 +265,7 @@ struct TimelineView: View {
             laneBackground(g, top: layout.highlightTop, label: "")
             ForEach(model.highlights) { h in
                 rangeChip(g, key: h.id, span: h.span, top: layout.highlightTop, tint: .yellow,
-                          title: h.kind.label, sel: .highlight(h.id))
+                          title: h.kind.label + (h.enabled ? "" : " (off)"), sel: .highlight(h.id), enabled: h.enabled)
             }
         }
     }
@@ -308,6 +352,7 @@ struct TimelineView: View {
                 let ns = g.ns(forX: v.location.x)
                 switch drag! {
                 case .inert: break
+                case .zoomCreate(let s): model.zoomCreatePreview = (min(s, ns), max(s, ns))
                 case .scrub:
                     model.seek(toNs: model.snapped(ns, includePlayhead: false), precise: false)
                 case .zoomMove(let id, let off):
@@ -329,6 +374,9 @@ struct TimelineView: View {
                 case .scrub: model.seek(toNs: model.playheadNs, precise: true)
                 case .zoomMove(let id, _), .zoomStart(let id), .zoomEnd(let id): model.commitZoomPreview(id: id)
                 case .rangeMove(let k, _), .rangeStart(let k), .rangeEnd(let k): model.commitRange(key: k)
+                case .zoomCreate(let s):
+                    model.zoomCreatePreview = nil
+                    if dragMoved { model.addZoom(fromNs: s, toNs: model.snapped(g.ns(forX: v.location.x), includePlayhead: false)) } else { model.addZoom(fromNs: s) }
                 case .inert, nil: break
                 }
                 drag = nil
@@ -347,6 +395,10 @@ struct TimelineView: View {
             model.typingPopover = sp.startNs; return .inert
         }
         if p.y >= layout.lanesTop, let kind = hitRange(at: p, g) { return kind }
+        if p.y >= layout.zoomTop, p.y < layout.lanesTop, hitZoom(at: p.x, g) == nil, p.x >= 0, g.ns(forX: p.x) < model.durationNs {
+            model.selection = .none
+            return .zoomCreate(startNs: model.snapped(g.ns(forX: p.x), includePlayhead: false))
+        }
         if p.y >= layout.zoomTop, p.y < layout.lanesTop, let (z, kind) = hitZoom(at: p.x, g) {
             if NSEvent.modifierFlags.contains(.shift) || NSEvent.modifierFlags.contains(.command) {
                 // Multi-select: toggle membership; no drag.
@@ -383,6 +435,16 @@ struct Ruler: View {
     let geometry: TimelineGeometry
     let width: CGFloat
 
+    /// Whole seconds ("0:01") unless the label spacing needs a fraction ("0:01.5", "0:01.25" for very fine steps).
+    static func label(_ t: Double, step: Double) -> String {
+        let ns = Int64((t * 1e9).rounded())
+        if step >= 1 { return formatTimecode(ns, showFraction: false) }
+        let base = formatTimecode(ns - ns % 1_000_000_000, showFraction: false)
+        let frac = Double(ns % 1_000_000_000) / 1e9
+        let digits = step >= 0.1 ? 1 : 2
+        return base + String(format: "%.\(digits)f", frac).dropFirst(1)      // "0.5" → ".5"
+    }
+
     var body: some View {
         Canvas { ctx, size in
             let step = geometry.rulerStepSeconds()
@@ -393,16 +455,31 @@ struct Ruler: View {
                 let x = t * geometry.pixelsPerSecond
                 let isMajor = i % 5 == 0
                 if isMajor {
-                    ctx.fill(Path(CGRect(x: x, y: size.height - 10, width: 1, height: 10)), with: .color(.secondary))
-                    let label = formatTimecode(Int64((t * 1e9).rounded()), showFraction: step < 1)
-                    ctx.draw(Text(label).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary),
+                    ctx.fill(Path(CGRect(x: x, y: size.height - 8, width: 1, height: 8)), with: .color(.secondary.opacity(0.7)))
+                    ctx.draw(Text(Self.label(t, step: step)).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary),
                              at: CGPoint(x: x + 4, y: 8), anchor: .leading)
                 } else if minor * geometry.pixelsPerSecond >= 6 {
-                    ctx.fill(Path(CGRect(x: x, y: size.height - 5, width: 1, height: 5)), with: .color(.secondary.opacity(0.5)))
+                    ctx.fill(Path(CGRect(x: x, y: size.height - 4, width: 1, height: 4)), with: .color(.secondary.opacity(0.3)))
                 }
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Grips at both ends of a chip, visible while the pointer is over it or it is selected (the edges are the trim hit areas).
+struct TrimHandles: ViewModifier {
+    let tint: Color
+    let selected: Bool
+    @State private var hovering = false
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .leading) { grip.padding(.leading, 3) }
+            .overlay(alignment: .trailing) { grip.padding(.trailing, 3) }
+            .onHover { hovering = $0 }
+    }
+    private var grip: some View {
+        Capsule().fill(tint).frame(width: 3, height: 14).opacity(selected || hovering ? 1 : 0).allowsHitTesting(false)
     }
 }
 
@@ -434,7 +511,9 @@ struct PlayheadMarker: View {
     let height: CGFloat
     var body: some View {
         ZStack(alignment: .top) {
-            Rectangle().fill(Color.red).frame(width: 1.5, height: height)
+            // 1 pt line, drawn below the ruler and translucent over chips so their labels stay readable; the knob sits in the ruler.
+            Rectangle().fill(Color.red.opacity(0.7)).frame(width: 1, height: max(height - TimelineLayout.rulerHeight, 0)).offset(y: TimelineLayout.rulerHeight)
+            Rectangle().fill(Color.red).frame(width: 1, height: TimelineLayout.rulerHeight)
             Image(systemName: "arrowtriangle.down.fill").font(.system(size: 10)).foregroundStyle(.red).offset(y: -1)
         }
         .frame(width: 12, height: height, alignment: .top)

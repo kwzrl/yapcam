@@ -1,4 +1,5 @@
 import AppKit
+import YapcamCapture
 import SwiftUI
 
 // MARK: - Pure geometry / hit testing (unit-tested)
@@ -28,8 +29,10 @@ struct WindowRow: Equatable {
 
 enum WindowHit {
     /// Topmost recordable window under `point`. `rows` must be ordered front to back (as CGWindowList returns them).
-    static func pick(from rows: [WindowRow], at point: CGPoint, excludingPID: Int32, ignoring: Set<UInt32> = []) -> WindowRow? {
-        rows.first { $0.layer == 0 && $0.pid != excludingPID && !ignoring.contains($0.id) && $0.bounds.width >= 80 && $0.bounds.height >= 60 && $0.bounds.contains(point) }
+    /// `allowed`: the window ids capture reports as recordable (nil until the first answer arrives): system and
+    /// helper windows that capture filters out are never offered.
+    static func pick(from rows: [WindowRow], at point: CGPoint, excludingPID: Int32, ignoring: Set<UInt32> = [], allowed: Set<UInt32>? = nil) -> WindowRow? {
+        rows.first { $0.layer == 0 && $0.pid != excludingPID && !ignoring.contains($0.id) && (allowed?.contains($0.id) ?? true) && $0.bounds.width >= 80 && $0.bounds.height >= 60 && $0.bounds.contains(point) }
     }
 
     static func onScreenRows() -> [WindowRow] {
@@ -47,14 +50,23 @@ enum WindowHit {
 
 // MARK: - Window actions through Accessibility (resize presets, bring to front)
 
+/// Window sizes for "resize the window you record". The resize itself is capture's `CaptureWindowControl`
+/// (typed errors, checks the size the app actually applied); this enum only shapes the menu and parses typed sizes.
 enum WindowAX {
-    enum Preset: String, CaseIterable, Identifiable {
-        case wide = "16:9", standard = "4:3", tall = "9:16", wide1610 = "16:10", square = "1:1"
-        var id: String { rawValue }
-        var ratio: CGFloat {
-            switch self { case .wide: 16.0 / 9; case .standard: 4.0 / 3; case .tall: 9.0 / 16; case .wide1610: 16.0 / 10; case .square: 1 }
+    struct SizeGroup: Identifiable, Equatable { let name: String; let sizes: [CGSize]; var id: String { name } }
+
+    /// Capture's exact presets that fit `limit` (the display in points), grouped in the reference order; empty groups drop out.
+    static func groups(fitting limit: CGSize) -> [SizeGroup] {
+        var out: [SizeGroup] = []
+        for p in CaptureWindowSizePreset.fitting(in: limit) {
+            let name = p.group == .square ? "Square" : p.group.rawValue
+            if let i = out.firstIndex(where: { $0.name == name }) { out[i] = SizeGroup(name: name, sizes: out[i].sizes + [p.size]) }
+            else { out.append(SizeGroup(name: name, sizes: [p.size])) }
         }
+        return out
     }
+
+    static func label(_ s: CGSize) -> String { "\(Int(s.width)) × \(Int(s.height))" }
 
     /// "1280x720", "1280 × 720" or "1280,720" → a size within 150…8192 per side; nil when it isn't two numbers.
     static func parseSize(_ text: String) -> CGSize? {
@@ -64,41 +76,11 @@ enum WindowAX {
         return CGSize(width: w.rounded(), height: h.rounded())
     }
 
-    /// New size for a window of `size` that has the preset's aspect ratio, keeping its width where it fits
-    /// in `limit` (the display) and shrinking otherwise. Never below 150 pt.
-    static func fit(_ size: CGSize, preset: Preset, limit: CGSize) -> CGSize {
-        var w = size.width, h = w / preset.ratio
-        if h > limit.height { h = limit.height; w = h * preset.ratio }
-        if w > limit.width { w = limit.width; h = w / preset.ratio }
-        return CGSize(width: max(150, w.rounded()), height: max(150, h.rounded()))
-    }
-
-    private static func axWindow(pid: Int32, matching bounds: CGRect) -> AXUIElement? {
-        let app = AXUIElementCreateApplication(pid)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success, let wins = value as? [AXUIElement] else { return nil }
-        for w in wins {
-            var p: CFTypeRef?, sz: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(w, kAXPositionAttribute as CFString, &p) == .success,
-                  AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &sz) == .success else { continue }
-            var pos = CGPoint.zero, size = CGSize.zero
-            AXValueGetValue(p as! AXValue, .cgPoint, &pos); AXValueGetValue(sz as! AXValue, .cgSize, &size)
-            if abs(pos.x - bounds.minX) < 3, abs(pos.y - bounds.minY) < 3, abs(size.width - bounds.width) < 3, abs(size.height - bounds.height) < 3 { return w }
-        }
-        return nil
-    }
-
-    /// Resizes the window; false when Accessibility isn't granted or the window can't be found/resized.
-    static func resize(pid: Int32, bounds: CGRect, to size: CGSize) -> Bool {
-        guard AXIsProcessTrusted(), let w = axWindow(pid: pid, matching: bounds) else { return false }
-        var s = size
-        guard let v = AXValueCreate(.cgSize, &s) else { return false }
-        return AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) == .success
-    }
-
-    static func raise(pid: Int32, bounds: CGRect) {
-        NSRunningApplication(processIdentifier: pid)?.activate()
-        if AXIsProcessTrusted(), let w = axWindow(pid: pid, matching: bounds) { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
+    /// What to tell the user when a resize did not happen (typed capture errors; permission first).
+    static func resizeMessage(for error: Error) -> String {
+        if case CaptureError.permissionDenied = error { return "Allow Accessibility for Yapcam to resize windows." }
+        if case CaptureError.sourceUnavailable = error { return "That window is gone. Point at it again." }
+        return error.localizedDescription
     }
 }
 
@@ -109,6 +91,10 @@ struct SourceCard: View {
     let title: String
     let subtitle: String
     let start: () -> Void
+    /// The app's icon (window mode); the SF Symbol stands in when there is none.
+    var icon: NSImage? = nil
+    /// Right of the size text (window mode: the Resize menu).
+    var sizeExtras: (() -> AnyView)? = nil
     var extras: (() -> AnyView)? = nil
     @EnvironmentObject var settings: AppSettings
     @Environment(\.contrastOpacity) private var contrast
@@ -116,10 +102,14 @@ struct SourceCard: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
-                Image(systemName: symbol).font(.system(size: 20)).foregroundStyle(.secondary).accessibilityHidden(true)
+                if let icon { Image(nsImage: icon).resizable().frame(width: 40, height: 40).accessibilityHidden(true) }
+                else { Image(systemName: symbol).font(.system(size: 20)).foregroundStyle(.secondary).accessibilityHidden(true) }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                    Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                        if let sizeExtras { sizeExtras() }
+                    }
                 }
                 if let extras { extras() }
             }
@@ -132,8 +122,8 @@ struct SourceCard: View {
                 .buttonStyle(.plain).keyboardShortcut(.defaultAction)
                 .accessibilityLabel("Start recording")
                 Menu {
-                    Picker("Frame rate", selection: $settings.maxFPS) { Text("60 fps").tag(60); Text("30 fps").tag(30) }
-                    Picker("Countdown", selection: $settings.countdown) { Text("No countdown").tag(0); Text("3 seconds").tag(3); Text("5 seconds").tag(5); Text("10 seconds").tag(10) }
+                    Picker("After recording", selection: $settings.afterRecording) { ForEach(AfterRecording.allCases) { Text($0.title).tag($0) } }
+                    Picker("Countdown", selection: $settings.countdown) { ForEach(GearMenu.countdownChoices, id: \.1) { Text($0.0).tag($0.1) } }
                     Picker("System audio", selection: $settings.systemAudioChoice) { ForEach(SystemAudioChoice.allCases) { Text($0.title).tag($0) } }
                 } label: {
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
@@ -158,6 +148,18 @@ struct SourceCard: View {
     let kind: Kind
     @Published var activeDisplayID: UInt32 = 0
     @Published var hover: WindowRow?
+    /// Recordable window ids from capture (refreshed while the window overlay is up).
+    var allowedWindows: Set<UInt32>?
+    private var allowedLoadedAt = Date.distantPast
+    func refreshAllowed() {
+        guard Date().timeIntervalSince(allowedLoadedAt) > 2 else { return }
+        allowedLoadedAt = Date()
+        Task { @MainActor in
+            if let sources = try? await CaptureSources.load(includeWindowThumbnails: false) { allowedWindows = Set(sources.windows.map(\.id)) }
+        }
+    }
+    /// A display chosen from the Display button's context menu: its card stays put instead of following the pointer.
+    var pinnedDisplay: UInt32?
     @Published var notice: String?
     /// Windows the user chose to ignore for this overlay session (they are skipped when pointing).
     @Published var ignored: Set<UInt32> = []
@@ -165,16 +167,15 @@ struct SourceCard: View {
     var onRecordDisplay: ((UInt32) -> Void)?
     init(kind: Kind) { self.kind = kind }
 
-    func resize(_ w: WindowRow, to preset: WindowAX.Preset, in limit: CGSize) {
-        let size = WindowAX.fit(w.bounds.size, preset: preset, limit: limit)
-        if !WindowAX.resize(pid: w.pid, bounds: w.bounds, to: size) {
-            notice = AXIsProcessTrusted() ? "This window can't be resized." : "Allow Accessibility for Yapcam to resize windows."
-        }
-    }
-
+    /// Resizes the real window through capture's Accessibility control and reports what the app actually did.
     func resize(_ w: WindowRow, toSize size: CGSize) {
-        if !WindowAX.resize(pid: w.pid, bounds: w.bounds, to: size) {
-            notice = AXIsProcessTrusted() ? "This window can't be resized." : "Allow Accessibility for Yapcam to resize windows."
+        if let issue = CapturePreflight.windowResizeIssue() { notice = issue.message; return }
+        Task { @MainActor in
+            do {
+                let actual = try await CaptureWindowControl.resize(windowID: w.id, to: size)
+                notice = "Window is now \(Int(actual.width)) × \(Int(actual.height))."
+                if hover?.id == w.id { hover = WindowRow(id: w.id, pid: w.pid, layer: w.layer, app: w.app, title: w.title, bounds: actual) }
+            } catch { notice = WindowAX.resizeMessage(for: error) }
         }
     }
 
@@ -194,6 +195,18 @@ struct SourceCard: View {
         list.removeAll { $0 == t }; list.insert(t, at: 0)
         AppSettings.shared.savedWindowSizes = Array(list.prefix(8))
     }
+
+    struct AppWindows: Identifiable { let app: String; let rows: [WindowRow]; var id: String { app } }
+    /// Recordable windows grouped by app (own windows, system layers and ignored windows left out).
+    func windowsByApp() -> [AppWindows] {
+        let own = ProcessInfo.processInfo.processIdentifier
+        let rows = WindowHit.onScreenRows().filter { $0.layer == 0 && $0.pid != own && !ignored.contains($0.id) && (allowedWindows?.contains($0.id) ?? true) && $0.bounds.width >= 80 && $0.bounds.height >= 60 }
+        return Dictionary(grouping: rows, by: \.app).map { AppWindows(app: $0.key, rows: $0.value) }.sorted { $0.app.localizedCaseInsensitiveCompare($1.app) == .orderedAscending }
+    }
+
+    /// Chooses a window from the menu: it stays highlighted until the pointer moves.
+    @Published var pinned: (row: WindowRow, at: CGPoint)?
+    func select(_ w: WindowRow) { pinned = (w, NSEvent.mouseLocation); hover = w }
 
     func ignore(_ w: WindowRow) { ignored.insert(w.id); hover = nil }
 
@@ -224,7 +237,7 @@ struct DisplayOverlayRoot: View {
             Color.black.opacity(0.5)
             if model.activeDisplayID == display.id {
                 SourceCard(symbol: "display", title: display.name,
-                           subtitle: "\(Int(display.pixelSize.width))×\(Int(display.pixelSize.height)) · \(settings.maxFPS) fps",
+                           subtitle: display.detail,
                            start: { start(display.id) })
             }
         }
@@ -234,23 +247,39 @@ struct DisplayOverlayRoot: View {
 }
 
 extension WindowOverlayRoot {
+    /// "Resize": exact sizes that fit the display, Custom…, and saved sizes.
+    @ViewBuilder func resizeMenu(_ w: WindowRow) -> some View {
+        Menu {
+            ForEach(WindowAX.groups(fitting: screenFrame.size)) { g in
+                Menu(g.name) {
+                    ForEach(g.sizes, id: \.self) { size in Button(WindowAX.label(size)) { model.resize(w, toSize: size) } }
+                }
+            }
+            Divider()
+            Button("Custom…") { model.promptSize(w) }
+            Button("Save current size") { model.saveSize(of: w) }
+            let saved = AppSettings.shared.savedWindowSizes
+            ForEach(saved, id: \.self) { t in
+                Button(t.replacingOccurrences(of: "x", with: " × ")) { if let size = WindowAX.parseSize(t) { model.resize(w, toSize: size) } }
+            }
+            if !saved.isEmpty { Divider(); Button("Delete saved sizes") { AppSettings.shared.savedWindowSizes = [] } }
+        } label: { Text("Resize").font(.system(size: 11, weight: .medium)) }
+        .menuStyle(.button).menuIndicator(.hidden).fixedSize().controlSize(.small)
+        .help("Resize this window to an exact size (needs Accessibility)").accessibilityLabel("Resize window")
+    }
+
     /// The reference's window context actions, in our own words.
     @ViewBuilder func windowMenu(_ w: WindowRow) -> some View {
         Menu {
-            Menu("Resize window") {
-                ForEach(WindowAX.Preset.allCases) { p in
-                    Button(p.rawValue) { model.resize(w, to: p, in: screenFrame.size) }
-                }
-                Divider()
-                Button("Set size…") { model.promptSize(w) }
-                Button("Save current size") { model.saveSize(of: w) }
-                ForEach(AppSettings.shared.savedWindowSizes, id: \.self) { t in
-                    Button(t) { if let size = WindowAX.parseSize(t) { model.resize(w, toSize: size) } }
+            Button("Ignore this window") { model.ignore(w) }
+            if !model.ignored.isEmpty { Button("Reset ignored windows") { model.ignored = [] } }
+            Menu("Select window") {
+                ForEach(model.windowsByApp()) { g in
+                    Menu(g.app) { ForEach(g.rows, id: \.id) { r in Button(r.title.isEmpty ? g.app : r.title) { model.select(r) } } }
                 }
             }
-            Button("Ignore this window") { model.ignore(w) }
-            Button("Bring to front") { WindowAX.raise(pid: w.pid, bounds: w.bounds) }
-            Button("Adjust as area") { model.adjustAsArea(w, screenFrame: screenFrame, primaryMaxY: primaryMaxY) }
+            Button("Bring to front") { do { try CaptureWindowControl.raise(windowID: w.id) } catch { NSRunningApplication(processIdentifier: w.pid)?.activate() } }
+            Button("Adjust recording area…") { model.adjustAsArea(w, screenFrame: screenFrame, primaryMaxY: primaryMaxY) }
             Button("Record entire display") { model.recordDisplay(containing: w) }
         } label: {
             Image(systemName: "ellipsis.circle").font(.system(size: 16)).foregroundStyle(.secondary)
@@ -278,11 +307,20 @@ struct WindowOverlayRoot: View {
                         .frame(width: r.width, height: r.height)
                         .offset(x: r.minX, y: r.minY)
                         .allowsHitTesting(false)
-                    SourceCard(symbol: "macwindow", title: w.title.isEmpty ? w.app : w.title,
-                               subtitle: "\(w.app) · \(Int(w.bounds.width))×\(Int(w.bounds.height))",
+                    SourceCard(symbol: "macwindow", title: w.app,
+                               subtitle: "\(Int(w.bounds.width)) × \(Int(w.bounds.height))",
                                start: { start(w.id) },
+                               icon: NSRunningApplication(processIdentifier: w.pid)?.icon,
+                               sizeExtras: { AnyView(resizeMenu(w)) },
                                extras: { AnyView(windowMenu(w)) })
                         .position(x: r.midX, y: r.midY)
+                    Button { model.adjustAsArea(w, screenFrame: screenFrame, primaryMaxY: primaryMaxY) } label: {
+                        Text("Adjust recording area").font(.system(size: 11, weight: .medium)).foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(Capsule().fill(Color.black.opacity(0.6)))
+                    }
+                    .buttonStyle(.plain)
+                    .position(x: r.midX, y: max(r.minY + 16, min(r.maxY - 24, screenFrame.height - 24)))
                 }
             } else {
                 Text("Move the pointer over a window").font(.system(size: 14, weight: .medium))
@@ -339,7 +377,7 @@ private final class OverlayWindow: NSWindow {
     var isActive: Bool { !windows.isEmpty }
     private var primaryMaxY: CGFloat { NSScreen.screens.first?.frame.maxY ?? 0 }
 
-    func show(_ kind: SourceOverlayModel.Kind) {
+    func show(_ kind: SourceOverlayModel.Kind, pinnedDisplay: UInt32? = nil) {
         hide(restoreFocus: false)
         AreaSelector.shared.end(nil, restoreFocus: false)
         let m = SourceOverlayModel(kind: kind)
@@ -348,6 +386,8 @@ private final class OverlayWindow: NSWindow {
             self?.hide(restoreFocus: false); AreaPicker.begin(onDisplay: displayID)
         }
         m.onRecordDisplay = { [weak self] id in self?.startDisplay(id) }
+        m.pinnedDisplay = pinnedDisplay
+        if let pinnedDisplay { m.activeDisplayID = pinnedDisplay }
         model = m
         let settings = AppSettings.shared
         for screen in NSScreen.screens {
@@ -369,7 +409,8 @@ private final class OverlayWindow: NSWindow {
         }
         let key = windows.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? windows.first
         OverlayKeys.takeKeyboard(key)
-        keyMonitor = OverlayKeys.install(window: key, start: { [weak self] in self?.startForTesting() }, cancel: { [weak self] in self?.hide() })
+        keyMonitor = OverlayKeys.install(window: key, start: { [weak self] in self?.startForTesting() }, cancel: { [weak self] in self?.hide() },
+                                         mode: { SourcePicker.open($0) })
         // Display plugged/unplugged or rearranged: the windows would be on stale frames, so start over.
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.hide() }
@@ -386,16 +427,22 @@ private final class OverlayWindow: NSWindow {
         for w in windows { RecordingController.shared.engine.unregisterExcluded(w); w.orderOut(nil) }
         windows = []
         model = nil
+        if PickerState.shared.openMode == .display || PickerState.shared.openMode == .window { PickerState.shared.openMode = nil }
     }
 
     /// Follow the pointer: the card moves to the display under it; the highlight to the window under it.
     private func track() {
         guard let m = model else { return }
         let p = NSEvent.mouseLocation
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(p) }), let id = screen.displayID, m.activeDisplayID != id { m.activeDisplayID = id }
+        if m.pinnedDisplay == nil, let screen = NSScreen.screens.first(where: { $0.frame.contains(p) }), let id = screen.displayID, m.activeDisplayID != id { m.activeDisplayID = id }
         if m.kind == .window {
             let cg = OverlayGeometry.cgPoint(fromAppKit: p, primaryMaxY: primaryMaxY)
-            let hit = WindowHit.pick(from: WindowHit.onScreenRows(), at: cg, excludingPID: ProcessInfo.processInfo.processIdentifier, ignoring: m.ignored)
+            if let pin = m.pinned {
+                if hypot(p.x - pin.at.x, p.y - pin.at.y) < 6 { return }
+                m.pinned = nil
+            }
+            m.refreshAllowed()
+            let hit = WindowHit.pick(from: WindowHit.onScreenRows(), at: cg, excludingPID: ProcessInfo.processInfo.processIdentifier, ignoring: m.ignored, allowed: m.allowedWindows)
             if hit != m.hover { m.hover = hit }
         }
     }

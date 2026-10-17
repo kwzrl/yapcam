@@ -20,23 +20,18 @@ public struct EditorContent<Preview: View>: View {
     public var body: some View {
         GeometryReader { geo in
             VStack(spacing: 0) {
-                EditorTopBar(model: model, title: title, packageURL: packageURL, showExport: $showExport)
-                Divider()
+                EditorTopBar(model: model, title: title, packageURL: packageURL, showExport: $showExport, exportRunning: export.isRunning)
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         PreviewControlsBar(model: model)
-                        Divider()
                         HStack(spacing: 0) {
                             PreviewLeftRail(model: model)
-                            Divider()
                             previewArea
                         }
                     }
-                    Divider()
-                    InspectorView(model: model, initialSection: initialSection).frame(width: 396)
+                    InspectorView(model: model, initialSection: initialSection).frame(width: 450)
                 }
                 .frame(maxHeight: .infinity)
-                Divider()
                 TransportBar(model: model)
                 Divider()
                 TimelineView(model: model)
@@ -44,7 +39,7 @@ public struct EditorContent<Preview: View>: View {
             }
         }
         .frame(minWidth: 1000, minHeight: 640)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(EditorTheme.stage)
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(phases: .down) { press in handleKey(press) }
@@ -55,6 +50,7 @@ public struct EditorContent<Preview: View>: View {
         } message: { Text(model.lastError ?? "") }
         .focusedSceneValue(\.editorModel, model)
         .onChange(of: model.selection) { _, new in if new != .none { model.announce(model.describe(new)) } }
+        .onAppear { model.showExportPickerHandler = { showExport = true }; if model.exportModel == nil { model.exportModel = export }; model.exportTitle = title }
         .onDisappear { model.saveNow() }
     }
 
@@ -66,7 +62,10 @@ public struct EditorContent<Preview: View>: View {
 
     private var previewArea: some View {
         ZStack {
-            Color(nsColor: .underPageBackgroundColor)
+            Color.clear
+            if model.clips.isEmpty || model.durationNs <= 0 {
+                Text("Nothing to preview yet").font(.callout).foregroundStyle(.secondary)
+            }
             preview
                 .aspectRatio(model.previewAspect, contentMode: .fit)
                 .overlay { if model.selectedZoom != nil { FocusPickerOverlay(model: model, playhead: model.playhead) } }
@@ -107,7 +106,9 @@ public struct EditorContent<Preview: View>: View {
         if p.modifiers.contains(.command) {
             if p.key == .leftArrow { model.seek(toNs: 0); return .handled }
             if p.key == .rightArrow { model.seek(toNs: model.durationNs); return .handled }
-            if let c = p.characters.first, model.handleShortcut(c, mods) { return .handled }
+            // ⌥ changes `characters` (⌥S types ß): the key itself identifies the command.
+            let c = mods.contains(.option) ? p.key.character : (p.characters.first ?? p.key.character)
+            if model.handleShortcut(c, mods) { return .handled }
             return .ignored
         }
         switch p.key {
