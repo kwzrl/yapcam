@@ -245,7 +245,7 @@ final class ProjectAdapterTests: XCTestCase {
         try project.undo()
         XCTAssertEqual(try project.renderEffects(atNs: 0,canvasSize: canvas).configuration,selected)
         try project.apply(.set(path: "cursor.shape",value: .null))
-        expected.cursorStyle = .touch
+        expected.cursorStyle = .touch; expected.cursorAlwaysUseDefault = false
         XCTAssertEqual(try project.renderEffects(atNs: 0,canvasSize: canvas).configuration,expected)
         try project.apply(.set(path: "cursor.style",value: .string("recorded")))
         XCTAssertEqual(try project.renderEffects(atNs: 0,canvasSize: canvas).configuration.cursorSetID,"coral","Palette alone must select authored artwork")
