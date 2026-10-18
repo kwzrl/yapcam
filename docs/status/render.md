@@ -1,4 +1,107 @@
-READY R6 2dc6514+worktree | Render crash audit fixed preview-clock integer traps and zero-span/out-of-range audio clock mapping; F17/F18 and strict native GPU acceptance are BLOCKED by unverifiable app ownership plus unavailable Metal/media services | release Render 172 PASS / 82 explicit skips / 0 failures; strict 172 PASS / 10 skips / 72 explicit unavailable failures; harness self-tests PASS.
+READY R7 69b040a+worktree + Lead checkpoint needed | Render-owned BS-1/3/4 and CAM-06/14/21 consumption/goldens, S-07, S-04, MKT-019 and MKT-115 complete; integration HOLD is limited to Core's revision gate and 450 ms Ripple clock below | portable/legacy focused 6 PASS / 4 explicit Metal skips; offline Metal compile PASS; pending-Core exact gates 2 FAIL / 27 assertions.
+
+BLOCKED R7 integration | pending Core archive 3ad03ae applies CAM-14/CAM-21 to legacy revisions and publishes a 400 ms Ripple ring lifetime instead of MKT-019's required 450 ms | exact gates: `CameraProjectTests.testLegacyProjectCameraLayoutGeometryStaysByteIdentical` and `CoreCameraStyleTests.testCoreRippleContractMapsKindDurationAndSnapshot`. Full pending-Core preflight before the stricter Ripple assertion: 273 tests, 183 pass / 89 hardware-or-opt-in skips / 1 failed test with 24 assertions. Current focused preflight: both gates fail with 27 assertions (24 legacy across revisions 0...3, 3 Ripple duration/clock). Render implementation otherwise ready for final verification after both Core corrections land.
+
+R7 MKT-019 | worktree on b670fd4 (Core correction + Lead checkpoint needed) | CursorCompositorTests.testRippleIsThreeDistinctStaggeredRingsOnHost + CoreCameraStyleTests.testCoreRippleContractMapsKindDurationAndSnapshot | live: not verified; typed decode and offline Metal compilation PASS, native three-ring pixel proof is present but the Metal host gate skips; Core's required 450 ms clock is pending.
+R7 MKT-115 | worktree on b670fd4 (Lead checkpoint needed) | RenderTests.testMissingCustomBackgroundFallsBackToDefaultBackground | live: not verified; missing/undecodable linked assets now fall back to Deep Slate, native pixel proof present but Metal host gate skipped.
+R7 BS-1 | worktree on 69b040a + Core checkpoint needed | Core `parity_tests::bs1_factory_cursor_glides_at_full_strength_and_slice_opt_out_stays_raw` + full Render preflight | live: not verified; evaluated cursor frames require no renderer-local golden change.
+R7 BS-3 | worktree on 69b040a + Core checkpoint needed | CameraProjectTests.testNewProjectZoomTransitionRenderedFramesAreMonotonicAndOneSecond | live: not verified; 60 fps crop sequence reaches target in 0.9...1.0 s with no reversal/overshoot.
+R7 BS-4 | worktree on 69b040a + Core checkpoint needed | Core `motion::pan_and_camera_regressions::bs4_auto_follow_uses_screen_spring_and_none_is_raw` + full Render preflight | live: not verified; Render consumes Core's evaluated crop without a second spring.
+R7 CAM-06 | worktree on 69b040a + Core checkpoint needed | CameraProjectTests.testFactoryTwoCameraFitsSquareWithEdgePaddingAndPreservesSavedLegacyGeometry | live: not verified; new-project zoom camera golden is 0.6× and legacy explicit geometry remains frozen.
+R7 CAM-14 | worktree on 69b040a + Core correction needed | CameraProjectTests.testLegacyProjectCameraLayoutGeometryStaysByteIdentical + CoreCameraStyleTests.testOptionalLayoutEffectsDecodeStrictlyAndKeepLegacyDefaults | live: not verified; centred aspect-fill crop is decoded strictly; revisions 0...3 remain the integration gate.
+R7 CAM-21 | worktree on 69b040a + Core correction needed | CoreCameraStyleTests.testLayoutTransitionScreenFadeAndCameraBlurChangePixelsOnHost + CameraProjectTests.testLegacyProjectCameraLayoutGeometryStaysByteIdentical | live: not verified; screen/window/lens fade and camera blur are wired; native pixels skip on this host and revisions 0...3 remain the integration gate.
+R7 S-07 | worktree on 69b040a (Lead checkpoint needed) | PreviewSettingsTests.testPowerSavingCapsOnlyPreviewPresentationRate + testControlsResizeBackingRestoreDefaultsAndKeepSnapshotOnHost | live: not verified; portable 60/30 policy PASS, live MTKView assertion present but Metal/media host gate skipped.
+R7 S-04 | worktree on 69b040a (Lead checkpoint needed) | ReferenceExportTests.testWebCompressionStaysVisibleButDoesNotSupport4K | live: reference bundle answer confirms four visible presets with Web/Web (Low) disabled at 4K; Render policy already matched, focused test PASS.
+
+## Round 7 — preview power saving
+
+Render's S-07 side is implemented without changing export settings: `PreviewSettings.powerSaving`
+defaults to `false`, derives a 60 fps normal / 30 fps power-saving presentation cap, and
+`PreviewPlayer` applies that cap both when its `MTKView` is created and whenever settings
+change. Paused previews remain event-driven (`isPaused` + `enableSetNeedsDisplay`), so the
+toggle does not introduce idle redraw work. Focused release verification executed 5
+`PreviewSettingsTests`: **3 PASS / 2 explicit Metal-media host skips / 0 failures**.
+The complete release `YapcamRenderTests` suite after both independent R7 items
+executed **266 tests: 180 PASS / 86 explicit hardware-or-opt-in skips / 0 failures**.
+
+QA's Screen Studio 4.0.4 bundle answer selects S-04's restricted branch. Render
+already exposes all four `Compression.allCases` entries and reports `supports4K`
+as `[true, true, false, false]` for Studio, Social Media, Web and Web (Low). A
+dedicated regression now locks that public contract for the Export UI owner; no
+production Render change was necessary.
+
+F17/F18 were not launched. At **2026-10-18 00:26:55 CEST**, the required
+`pgrep -fl 'round6-soak|Yapcam.app/Contents/MacOS'` check failed with
+`Cannot get process list`; because the user's Yapcam may be running, Render
+remains fail-closed and did not start, signal, or stop any app process.
+The Round 7 recheck at **2026-10-18 01:09:39 CEST** failed identically
+(`sysmond service not found` / `Cannot get process list`), so no native F17/F18
+measurement was attempted.
+
+### Requests
+
+- Editor owner for S-07: add persisted Quality / Performance / Custom selection
+  plus `PreviewOptions.powerSaving: Bool = false`. Quality maps to existing
+  full resolution + motion blur on; Performance maps to half resolution +
+  motion blur off; changing either detail manually selects Custom. Pass the
+  toggle through `PreviewPlayerAdapter.setPreviewOptions` as
+  `s.powerSaving = o.powerSaving`. The new Render API is exactly
+  `PreviewSettings(powerSaving: Bool = false)` / mutable `.powerSaving`; no
+  export API changes are required.
+- Inspector/Export UI owner for S-04: keep the segments sourced from
+  `ExportSettings.Compression.allCases`, and at 2160p disable entries where
+  `.supports4K == false` (Web and Web Low) with the specified tooltip. Render's
+  public API and validation already implement this exact policy.
+- Core + Lead CAM-21 handoff is consumed: Render decodes `camera_source_crop`,
+  `screen_opacity`, and `camera_blur` from the pending query contract without a
+  C-ABI change. Lead must land the Core checkpoint before final verification.
+- Core for CAM-14/CAM-21: Round 7 explicitly requires old-project render
+  goldens to stay byte-identical. The in-progress Core worktree currently
+  applies fullscreen cover-fill and layout interpolation without a
+  `defaults_revision >= 4`/equivalent legacy gate. Please keep hard-cut,
+  padded-fit camera behavior for revisions 0...3. Render now locks the exact
+  pre-R7 overlay/fullscreen geometry for each of revisions 0...3 in
+  `CameraProjectTests.testLegacyProjectCameraLayoutGeometryStaysByteIdentical`;
+  it passes exact geometry against the pre-R7 Core archive and must remain green
+  after integration. Preflight against pending Core archive `3ad03ae…` confirms
+  the gap: at 0.95 s it returns an interpolated `791.35×465.03` camera instead
+  of the legacy `422.4×264`, and fullscreen becomes `1920×1080 @ 0,0` instead
+  of legacy padded-fit `1574.4×984 @ 172.8,48`. Gate source crop, cover-fill,
+  zero-corner/shadow and layout-transition evaluation on revision 4.
+- Core for MKT-019: evaluate `highlight` with a 450,000,000 ns per-ring
+  lifetime and a 590,000,000 ns total click clock (450 ms + two 70 ms
+  staggers), including `cursor_click_duration_ns: 450000000` in
+  `render_options_at`. The pending archive currently returns the persisted
+  legacy 400 ms value and ends at 540 ms, so Render cannot finish the third
+  required 450 ms ring. Keep Circle's existing 400 ms timing unchanged.
+
+R7 PREP 999879d+worktree | Agentic-editor handoff and new Render vision path reviewed; no listed flaky test is Render-owned and no source change is needed | AgentVisionRenderTests 6 PASS / 4 explicit Metal-or-real-fixture skips / 0 failures after rebuilding the current Core archive.
+
+## Round 7 preparation — agentic editor merge
+
+Read `docs/handoff/2026-10-18-agentic-editor.md` and the new Render-owned
+`AgentFrameRenderer`, `AgentContactSheet`, decoder callback/window changes, and
+`AgentVisionRenderTests`. The agent path evaluates an immutable Project snapshot
+off the UI thread, renders through the shared compositor, maps raw screen/camera
+frames through Core's edited timeline, bounds decoded signature windows to 16
+frames / 64 MiB, and bounds contact sheets to 12 frames plus a 1 MB base64 wire
+budget. The full inspector/chat/design decisions do not require a Render change.
+
+None of the handoff's three flaky tests is Render-owned:
+`Round6StartDecisionTests.backToBack…` belongs to UI, while
+`ExportPlanningWiringTests.gifDefaults…` and `AgentPlaybookTests` belong to
+Editor. No speculative cross-team edit was made. Round 7's `tasks.md` was not
+present when prep ran.
+
+Focused release verification initially linked against an ignored Rust archive
+from before the MCP symbols were added and failed with missing `yc_agent_doc`,
+`yc_agent_docs_rpc`, `yc_mcp_catalog`, and `yc_mcp_handle`. Rebuilding the current
+Core release archive resolved the environment artifact without a source change.
+The rerun executed 10 `AgentVisionRenderTests`: **6 PASS / 4 explicit skips / 0
+failures**. Skips are the three Metal/media host checks and the opt-in real-package
+parity proof. Existing Round 6 status edits below were preserved.
+
+READY R6 f92e62c+worktree | Render crash audit fixed preview-clock integer traps and zero-span/out-of-range audio clock mapping; post-soak F17/F18 and strict native GPU acceptance are BLOCKED by unverifiable app ownership plus unavailable Metal/media services | release Render 172 PASS / 82 explicit skips / 0 failures; strict 172 PASS / 10 skips / 72 explicit unavailable failures; harness self-tests PASS.
 
 ## Round 6 — Render hardening
 
@@ -10,12 +113,17 @@ zero-length physical device tail maps to its start instead of dividing by zero.
 Both fixes have boundary regressions covering `Int64.min`/`max`, non-finite and
 huge player clocks, out-of-range queries, and a zero physical span.
 
-F17/F18 are **BLOCKED with no measurements claimed**. The required initial
-`pgrep -fl Yapcam.app/Contents/MacOS` could not read the process list on this
-host, and the harness's independent NSWorkspace check reported no visible Cocoa
-application session. It therefore failed closed before launch, as required;
-later strict-suite coverage also observed the shared app lock in use. No app was
-launched, signalled, or killed. `run_round3.py --self-test` passed 3/3 and
+F17/F18 are **BLOCKED with no measurements claimed**. QA's 260-run Round 6 soak
+held the shared app lock, so Render waited without launching anything; the lock
+cleared at exactly **2026-10-17 12:38:49 CEST**. At the post-soak gate at exactly
+**2026-10-17 12:39:00 CEST**, the lock was absent and LaunchServices listed no
+Yapcam, but the required `pgrep -fl 'round6-soak|Yapcam.app/Contents/MacOS'`
+could not read the process list and the harness's independent NSWorkspace check
+reported no visible Cocoa application session. The machine's otherwise-idle
+state and app ownership therefore could not be positively certified, so the
+harness remained fail-closed before launch. Load averages at that check were
+2.52/2.68/3.23; they are recorded as evidence, not claimed as an idle machine.
+No app was launched, signalled, or killed. `run_round3.py --self-test` passed 3/3 and
 `run_round4.py --self-test` passed its positive/negative PSNR gates and cleanup.
 A native logged-in host with confirmed app ownership must run
 `Tests/YapcamRenderTests/run_round4.py` to supply the F17 <=150 ms p95 and F18
@@ -38,8 +146,9 @@ skips / 0 failures**. The required strict command executed the same 254 tests:
 **172 PASS / 10 opt-in skips / 72 explicit failures**, all from the deliberate
 `Metal/media services unavailable in this execution environment; host verification
 required` gate. Focused new boundary coverage is 4/4 PASS. `git diff --check`
-passes. Lead should checkpoint the five Render source/test paths, this status,
-and deletion of the accidentally generated Python bytecode; no UI source changed.
+passes. Lead checkpointed the five Render source/test paths and removed the
+accidentally generated Python bytecode; only this post-soak status update remains
+in the worktree. No UI source changed.
 
 READY RV 24feacf+worktree | R5 finding 3 Render side complete: Core `highlight`/`spotlight` purposes pass lens validation; only `privacy_mask` and conservative legacy untagged opaque covers fail closed, while blur protection remains intrinsic | 14 PASS / 8 explicit Metal-media skips; real export regression added for host gate.
 

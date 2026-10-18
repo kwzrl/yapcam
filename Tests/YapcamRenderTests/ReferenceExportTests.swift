@@ -6,6 +6,12 @@ import AppKit
 @testable import YapcamRender
 
 final class ReferenceExportTests: XCTestCase {
+    func testWebCompressionStaysVisibleButDoesNotSupport4K() {
+        let presets=ExportSettings.Compression.allCases
+        XCTAssertEqual(presets.map(\.title),["Studio","Social Media","Web","Web (Low)"])
+        XCTAssertEqual(presets.map(\.supports4K),[true,true,false,false])
+    }
+
     func testExactOptionSetsDefaultsAndResolutionGates() throws {
         let video = ExportSettings(), gif = ExportSettings(format: .gif)
         XCTAssertEqual(video.outputHeight,720); XCTAssertEqual(video.fps,60)

@@ -141,8 +141,18 @@ struct PreviewAudioStartupDiagnostics: Encodable {
             player?.defaultRate=Float(settings.playbackRate)
             if isPlaying && !audioLoading && !seeking { player?.play() }
         }
-        if let view { applyPreviewSize(to: view); (view as? PreviewMetalView)?.setReelMode(settings.reelMode); view.needsDisplay=true }
+        if let view {
+            applyPreviewSize(to: view)
+            applyPreviewFrameRate(to: view)
+            (view as? PreviewMetalView)?.setReelMode(settings.reelMode)
+            view.needsDisplay=true
+        }
         redrawRevision += 1
+    }
+    func applyPreviewFrameRate(to view: MTKView) {
+        let framesPerSecond=previewSettings.preferredFramesPerSecond
+        guard view.preferredFramesPerSecond != framesPerSecond else { return }
+        view.preferredFramesPerSecond=framesPerSecond
     }
     func applyPreviewSize(to view: MTKView) {
         let automatic=previewSettings.maximumHeight == nil && previewSettings.resolution == .full
@@ -301,12 +311,14 @@ public struct PreviewView: NSViewRepresentable {
         view.player=player
         view.setReelMode(player.previewSettings.reelMode)
         view.colorPixelFormat = .bgra8Unorm_srgb; view.framebufferOnly = true
-        view.enableSetNeedsDisplay = !player.isPlaying; view.isPaused = !player.isPlaying; view.preferredFramesPerSecond = 60
-        view.delegate = context.coordinator; player.view = view; player.applyPreviewSize(to: view)
+        view.enableSetNeedsDisplay = !player.isPlaying; view.isPaused = !player.isPlaying
+        view.delegate = context.coordinator; player.view = view
+        player.applyPreviewSize(to: view); player.applyPreviewFrameRate(to: view)
         return view
     }
     public func updateNSView(_ view: MTKView, context: Context) {
         player.applyPreviewSize(to: view)
+        player.applyPreviewFrameRate(to: view)
         (view as? PreviewMetalView)?.setReelMode(player.previewSettings.reelMode)
         view.needsDisplay = true
     }

@@ -70,6 +70,11 @@ public struct RenderConfiguration: Sendable, Equatable {
         case openHand, closedHand
         case crosshair, notAllowed
     }
+    public enum CursorClickEffect: String, Sendable, Codable {
+        case none
+        case circle = "ring"
+        case ripple = "highlight"
+    }
     public var cursorStyle: CursorStyle = .recorded
     /// Selecting an original set replaces recorded PNG artwork; nil keeps recorded/default behavior.
     public var cursorSetID: String? = nil
@@ -79,6 +84,10 @@ public struct RenderConfiguration: Sendable, Equatable {
     /// Evaluated button/pulse state independent of the optional click-ring effect.
     /// nil preserves older Core's click_progress feedback when available.
     public var cursorPressed: Bool? = nil
+    /// Core's persisted names are retained as raw values for project compatibility:
+    /// `ring` is Circle and `highlight` is the distinct three-ring Ripple effect.
+    public var cursorClickEffect: CursorClickEffect = .circle
+    public var cursorClickDurationNs: Int64 = 400_000_000
     /// Replace only positively identified, enlarged low-resolution standard art.
     /// Unknown/custom recorded cursors remain untouched.
     public var cursorUseDefaultIfAppHasLowResolution = true
@@ -106,6 +115,10 @@ public struct RenderConfiguration: Sendable, Equatable {
     public var cameraBackgroundRemoval = false
     public var cameraFaceFraming = false
     public var cameraShadowRadius: Float = 0
+    /// Core-evaluated camera-layout transition effects. These affect only the
+    /// screen/camera layers and never the background, cursor, or later overlays.
+    public var screenOpacity: Float = 1
+    public var cameraBlur: Float = 0
     public init() {}
 }
 
