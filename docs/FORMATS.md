@@ -1034,6 +1034,14 @@ values remain available when the gate is removed. External source kind aliases:
 device/external/external_device/iphone/ipad/continuity/screen_continuity. Local
 video import is not an external-device recording.
 
+The authored B-17 value space is `phone-a/black`, `phone-a/silver`,
+`phone-b/black`, and `phone-b/gold`. `device_frame_options` returns these ordered
+IDs with model/color labels, the current selection, and an optional source-based
+suggestion. iPhone Mirroring detection only suggests `phone-a/black`; it never
+mutates the project. Render owns in-house artwork and exact per-ID bezel metrics.
+Older descriptive IDs remain readable and round-trip unchanged so existing
+projects are not reinterpreted, but new UI should author only the listed IDs.
+
 Pointer overlays and automatic zoom require immutable captured mouse events and
 are unavailable for external recordings. Cursor already baked into the video
 also disables overlay rendering, while pointer events can still support zoom.

@@ -129,6 +129,7 @@ impl Project {
                 Ok(json!({"enabled":self.data.autosave,"delay_ns":30_000_000_000_i64}))
             }
             "capabilities" => Ok(serde_json::to_value(self.capabilities())?),
+            "device_frame_options" => Ok(crate::device_frame::query(self)),
             "insertion_styles" => Ok(serde_json::to_value(&self.data.insertion_styles)?),
             "history" => Ok(
                 json!({"undo_steps":self.undo.len(),"redo_steps":self.redo.len(),"limit":1000,"coalesce_ms":100}),
