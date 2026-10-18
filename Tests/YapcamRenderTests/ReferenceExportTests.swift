@@ -94,11 +94,17 @@ final class ReferenceExportTests: XCTestCase {
             }
         }
     }
+    func testTwoHundredMillisecondSixtyFPSGridAndParallelPlanProduceTwelveFrames() {
+        let duration: Int64=200_000_000, fps=60
+        let plan=ParallelExportPlan.make(range: 0..<duration,fps: fps)
+        XCTAssertEqual(ExportTiming.frameCount(durationNs: duration,fps: fps),12)
+        XCTAssertEqual(plan.ranges.reduce(0) { $0+ExportTiming.frameCount(durationNs: Int64($1.count),fps: fps) },12)
+    }
     func testLowMemoryAndParallelExportsMatchSerialFrameCountOnHost() async throws {
         _ = try requireRenderDevice()
         let root=try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let source=try syntheticSource(root)
-        var counts: [Int]=[]
+        var mediaCounts: [Int]=[], submittedCounts: [Int]=[]
         for (name,settings) in [
             ("serial",ExportSettings(fps: 60,includeAudio: false)),
             ("low-memory",ExportSettings(fps: 60,includeAudio: false,lowMemory: true)),
@@ -113,12 +119,19 @@ final class ReferenceExportTests: XCTestCase {
             let track=try XCTUnwrap(tracks.first)
             let output=AVAssetReaderTrackOutput(track: track,outputSettings: nil)
             reader.add(output); XCTAssertTrue(reader.startReading())
-            var count=0
-            while output.copyNextSampleBuffer() != nil { count+=1 }
+            var mediaCount=0, markerCount=0
+            while let sample=output.copyNextSampleBuffer() {
+                let samples=CMSampleBufferGetNumSamples(sample)
+                mediaCount+=samples
+                if samples==0 { markerCount+=1 }
+            }
             XCTAssertEqual(reader.status,.completed)
-            counts.append(count)
+            print("RENDER_EXPORT_COUNT path=\(name) media_samples=\(mediaCount) marker_buffers=\(markerCount)")
+            mediaCounts.append(mediaCount)
+            submittedCounts.append(try XCTUnwrap(exporter.encodedVideoFrames))
         }
-        XCTAssertEqual(counts,[12,12,12])
+        XCTAssertEqual(submittedCounts,[12,12,12],"Serial, low-memory, and parallel paths must submit the same twelve-frame logical grid")
+        XCTAssertEqual(mediaCounts,submittedCounts,"Marker-only AVAssetReader buffers are not encoded video frames")
     }
     func testExplicitSoftwareH264ExportOnHost() async throws {
         _ = try requireRenderDevice()

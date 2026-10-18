@@ -1,4 +1,25 @@
-READY R7b be4dabb+worktree | B-14 hardware decode, B-15 bounded-memory export, MKT-060 finite GIF loops, MKT-076 semantic keycaps, MKT-098 audio scrub, MKT-157 parallel export, MKT-208 preview idle release, MKT-210 voice-isolation bridge, and Inspector's exact click-sound API are implemented; R7 contract gates await Lead's Core R7b sync | 9 new portable tests PASS / 1 explicit Metal-media skip; full Render 181 PASS / 90 explicit skips / 11 pending-Core failures; native F17/F18 correctly not launched because process ownership remains unverifiable.
+READY R7 integration2 410eec9+worktree | corrected Render's stale revision-4 camera inset golden and the export test's AVAssetReader marker-buffer miscount; refreshed/relinked Core; 2 focused portable Swift PASS + Core revision-4 Rust PASS; native Metal export rerun remains Lead-owned.
+
+## Round 7 integration 2 corrections
+
+- CameraProjectTests was wrong; no Core request is needed. Core's revision-4
+  table and implementation both specify `edge_distance_ratio = 0.03`, and its
+  parity regression requires a 32.4 px short-edge inset at 1728×1080. Render's
+  54 px / 5% golden was stale. The assertion now derives 3% from the evaluated
+  canvas while the same test continues to protect saved legacy geometry.
+- The low-memory path did not render extra frames. Serial, low-memory, and
+  parallel exports all returned 16 because the test counted every compressed
+  `AVAssetReaderTrackOutput` buffer. With nil output settings, AVFoundation may
+  return zero-sample marker buffers; they are not video frames. The native gate
+  now counts `CMSampleBufferGetNumSamples`, separately asserts each exporter's
+  submitted-frame diagnostic is 12, compares media samples to submitted frames,
+  and prints media/marker counts for the host rerun.
+- Added a portable 200 ms × 60 fps regression proving both the serial grid and
+  the parallel partition total exactly 12 frames.
+- Verification without Metal: clean Core archive rebuild; Core
+  `revision_four_smooth_cursor_and_camera_zoom_defaults_preserve_existing_projects`
+  1 PASS; clean Swift relink then camera factory regression 1 PASS; portable
+  export-grid regression 1 PASS. The real-file native export gate was not run.
 
 ## Round 7b — requests, remaining research, and handoffs
 

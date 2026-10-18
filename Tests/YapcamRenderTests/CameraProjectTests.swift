@@ -104,8 +104,9 @@ final class CameraProjectTests: XCTestCase {
         let initial=try factory.frame(atNs: 0)
         XCTAssertEqual(initial.camera_dest.w,864,accuracy: 0.000001)
         XCTAssertEqual(initial.camera_dest.h,864,accuracy: 0.000001)
-        XCTAssertEqual(initial.camera_dest.x+initial.camera_dest.w,Double(initial.canvas_w)-54,accuracy: 0.000001)
-        XCTAssertEqual(initial.camera_dest.y+initial.camera_dest.h,Double(initial.canvas_h)-54,accuracy: 0.000001)
+        let factoryEdge=Double(min(initial.canvas_w,initial.canvas_h))*0.03
+        XCTAssertEqual(initial.camera_dest.x+initial.camera_dest.w,Double(initial.canvas_w)-factoryEdge,accuracy: 0.000001)
+        XCTAssertEqual(initial.camera_dest.y+initial.camera_dest.h,Double(initial.canvas_h)-factoryEdge,accuracy: 0.000001)
         XCTAssertEqual(initial.camera_corner_radius,129.6,accuracy: 0.0001)
         try project.apply(.batch([
             .set(path: "zoom_settings.smart_framing",value: .bool(false)),
