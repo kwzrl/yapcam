@@ -1482,10 +1482,17 @@ private func withGuideCursorFixture<T>(_ body: (URL) throws -> T) throws -> T {
         let before = try p.frame(atNs: 0)
         try p.apply(.set(path: "canvas.device_frame", value: .string("own-generic-frame")))
         #expect(try !p.capabilities().canCrop && !p.capabilities().canRoundCorners && !p.capabilities().canInset)
+        let choices = try p.deviceFrameOptions()
+        #expect(choices.options.map(\.id) == ["phone-a/black", "phone-a/silver", "phone-b/black", "phone-b/gold"])
+        #expect(choices.selectedId == "own-generic-frame" && choices.suggestedId == nil)
+        try p.apply(.set(path: "canvas.device_frame", value: .string(choices.options[2].id)))
         #expect(try p.frame(atNs: 0).screen_crop.w == 1 && p.frame(atNs: 0).screen_corner_radius == 0 && p.frame(atNs: 0).inset_width == 0)
         try p.save()
-        #expect(try Project.open(package: package).capabilities().deviceFrameActive)
-        try p.undo(); #expect(try p.frame(atNs: 0).screen_crop.w == before.screen_crop.w)
+        let reopened = try Project.open(package: package)
+        #expect(try reopened.capabilities().deviceFrameActive)
+        #expect(try reopened.deviceFrameOptions().selectedId == "phone-b/black")
+        try p.undo(); try p.undo()
+        #expect(try p.frame(atNs: 0).screen_crop.w == before.screen_crop.w)
     }
 }
 

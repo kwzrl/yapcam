@@ -1,4 +1,97 @@
-READY R7b 0fcae99 + Lead checkpoint needed (8 paths); JOINT WITH RENDER | revision-4 camera table below is authoritative; MKT-062 explicit fill policy delivered; Render B-17/MKT-101 answered without fabricated bezel metrics | Rust182 PASS/1 intentional ignore; Core Swift93 PASS; release archive + strict Clippy + diff PASS; live/native pixels not verified
+READY NEXT uncommitted (.git read-only) | all research-specified Core-only work complete; B-17 device-frame value space delivered and remaining cross-team/external rows routed | Rust183 PASS/1 intentional ignore; Core Swift93 PASS; release archive, fmt, strict Clippy and diff PASS
+
+## Post-R7 Core closeout — next-round branch (2026-10-18)
+
+Round 7 closed on release main `6123503`. Its delta from this branch's integrated
+`39cc258` is release/QA documentation only; there is no Core source delta to
+reconcile. This follow-up contains no 0.11.0 release change.
+
+Delivered:
+
+- **B-17:** `canvas.device_frame` now has the documented authoring IDs
+  `phone-a/black`, `phone-a/silver`, `phone-b/black`, and `phone-b/gold`.
+  `device_frame_options` exposes ordered model/color labels, the saved choice,
+  and a source-only `phone-a/black` suggestion for iPhone Mirroring. Suggestions
+  never mutate project data. Arbitrary older descriptive IDs still round-trip so
+  existing projects are not reinterpreted. Typed Swift and Rust/Swift
+  save/reopen coverage are included. Render still owns in-house artwork, bezel
+  metrics, masking, and its required 390×844 golden; Editor owns the picker.
+
+Closed or routed with no Core source change:
+
+- **BS-14:** closed as a deliberate no-change. Its research spec says “Verify
+  first”; no positive reference verification exists. MKT-022's independent idle
+  fade remains implemented, while range/slice visibility remains a hard gate.
+- **MKT-101:** its research owner is UI+Render. Core's B-17 source suggestion
+  provides the only required Core support without inferring a device from pixel
+  dimensions.
+- **MKT-013:** the Core portion already ships all 12 camera recipes, full grading
+  values, portable presets, embedded LUT payloads, and round-trip coverage. The
+  live camera thumbnails and named presets-folder library are Inspector/Editor
+  UI responsibilities; no additional Core format is specified.
+- **MKT-199, MKT-212, MKT-214, MKT-216:** routed to a future joint design. Each
+  changes the shared source/clip model and requires Editor plus Render/UI
+  consumers. The research gives behavior but no compatible clip/source ABI or
+  migration policy; a Core-only field would create unreadable project data.
+- **MKT-213:** the roadmap row is explicitly paused and Capture does not provide
+  the AX target labels required by the specified callouts.
+- Native pixel output, pointer/camera hardware, audio audition, and app-level
+  interaction remain external owner gates, not actionable Core source work.
+
+There are no remaining research-specified, independently actionable Core items.
+The cross-team rows above remain roadmap work rather than hidden Core backlog.
+Commit/push was attempted after all gates passed, but the managed workspace
+cannot create `.git/worktrees/core/index.lock` (`Operation not permitted`). Lead
+must checkpoint and push these seven owned paths; no partial index update occurred.
+
+## Final Round 7 summary — 0.11.0 freeze (2026-10-18)
+
+Main `39cc258` contains the joint Core/Render integration and all Core R7/R7b
+work. The worktree was clean when the freeze summary began; this status update is
+documentation-only. No source, test, project-format, generated archive, app, or
+recording was changed after the freeze.
+
+Done and shipping:
+
+- Revision-4 cursor/screen springs, pan coupling, six-frame cursor tilt, idle
+  fade, cut blending, original-cursor policy, semantic keycaps, and distinct
+  Circle/Ripple contracts. Circle remains 400 ms; revision-4 Ripple uses 450 ms
+  rings and a 590 ms staggered clock.
+- Revision-4 camera defaults and geometry: 3% short-edge distance, square factory
+  camera, `.6` zoom camera factor, full-canvas camera-only mode, 350 ms layout
+  transitions, roundness, source crop, cutout semantics, and frame-zero zoom.
+  The authoritative numeric table remains directly below.
+- Revisions 0…3 remain frozen: padded fullscreen geometry, overlay geometry,
+  authored crop/corners/shadow, hard layout cuts, and saved-project appearance
+  are covered through live project, snapshot, save, and reopen paths.
+- Keep-zoomed canvas cover/follow, cursor-targeted zoom insertion, source-edge
+  restoration, adjacent-clip merge, typing-burst suppression, stable per-event
+  shortcut disabling, hidden captions, and atomic library-music replacement.
+- Recording microphone speech-enhancement/stereo choices reach typed project
+  defaults; completed empty speech activity has a typed mute disposition.
+- Layer-purpose/privacy contracts, source-mask packets, semantic keycaps, and
+  MKT-062 explicit `custom`/`auto_sampled` fill policy are public in
+  `FORMATS.md` and typed Swift. Legacy missing fields retain their old meaning.
+- Final fleet gate on merged main: Rust **182 PASS / 1 intentional benchmark
+  ignored**, Swift Testing **973 PASS**, XCTest **288 PASS**.
+
+Open after Round 7 (not 0.11.0 blockers):
+
+- **Freeze window:** only a reproducible QA live-soak bug may enter 0.11.0 before
+  07:15. None is currently assigned to Core. Any such fix must be reported to
+  Lead with its commit before integration.
+- **BS-14:** intentionally not implemented because the required positive
+  reference behavior was not verified. The separately specified idle fade ships;
+  range/slice visibility remains a hard gate.
+- **B-17/MKT-101:** typed device-frame metrics await a shared artwork/asset
+  registry with authoritative bezel family, orientation, safe insets, and corner
+  radius. Core will not infer a device from arbitrary pixel dimensions.
+- **Roadmap formats:** MKT-199 held media, MKT-212 multiple recording sessions,
+  MKT-214 timeline slides, and MKT-216 still-image clip projects require a shared
+  source/clip design and consumers. MKT-213 requires Capture to record AX target
+  labels. MKT-013's thumbnail/named-look library remains Inspector-owned.
+- Native pixels, real pointer/camera hardware, audio audition, and app-level live
+  interaction were not claimed by Core; QA/Render/Capture own those host gates.
 
 ## Round 7b — authoritative Core/Render revision-4 camera table (06:15 joint gate)
 

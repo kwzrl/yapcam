@@ -68,6 +68,8 @@ mod editing;
 
 mod capabilities;
 
+mod device_frame;
+
 mod preset;
 
 mod markers;
