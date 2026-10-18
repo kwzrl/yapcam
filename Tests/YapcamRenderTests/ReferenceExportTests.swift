@@ -99,6 +99,9 @@ final class ReferenceExportTests: XCTestCase {
         let plan=ParallelExportPlan.make(range: 0..<duration,fps: fps)
         XCTAssertEqual(ExportTiming.frameCount(durationNs: duration,fps: fps),12)
         XCTAssertEqual(plan.ranges.reduce(0) { $0+ExportTiming.frameCount(durationNs: Int64($1.count),fps: fps) },12)
+        XCTAssertEqual(plan.prerollTimestamps(for: 0,fps: fps,historyFrames: 5),[])
+        XCTAssertEqual(plan.prerollTimestamps(for: 1,fps: fps,historyFrames: 5),
+                       (1...5).map { ExportTiming.offsetNs(index: $0,fps: fps) })
     }
     func testLowMemoryAndParallelExportsMatchSerialFrameCountOnHost() async throws {
         _ = try requireRenderDevice()

@@ -12,6 +12,7 @@ struct CoreDrawingLayer: Decodable {
     }
     let id: String?
     let purpose: RenderLayer.Purpose?
+    let fillPolicy: RenderLayer.FillPolicy?
     let kind: String
     let rect: [Double]
     let cornerRadius: Float
@@ -49,9 +50,13 @@ struct CoreDrawingLayer: Decodable {
         // Preserve the exact old raster path for line/full captions, including
         // line fade/slide that Core has already applied to opacity/geometry.
         let advanced = caption.flatMap { $0.reveal == .word || $0.growth != .full ? $0 : nil }
+        let policy=fillPolicy ?? .custom
+        guard policy == .custom || kind == "highlight" && purpose == .privacyMask && id?.isEmpty == false else {
+            throw RenderError.invalidSettings("Auto-sampled fill requires an identified privacy cover mask")
+        }
         let layer=RenderLayer(content: content,rect: CGRect(x: rect[0],y: rect[1],width: rect[2],height: rect[3]),cornerRadius: cornerRadius,opacity: opacity,
                            textFontFamily: fontFamily ?? caption.flatMap { RenderTextFontFamily(rawValue: $0.fontFamily.rawValue) } ?? .sans,
-                           caption: advanced,purpose: purpose ?? .unspecified)
+                           caption: advanced,purpose: purpose ?? .unspecified,id: id,fillPolicy: policy)
         try layer.validatePurpose()
         return layer
     }

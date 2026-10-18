@@ -291,7 +291,8 @@ public final class FrameCompositor: @unchecked Sendable {
         encoder.setFragmentTexture(colorLUT.texture, index: 5)
         encoder.setFragmentTexture(blurredCamera ?? empty,index: 6)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); encoder.endEncoding()
-        try layerRenderer.encode(effects.layers, canvas: SIMD2(Float(frame.canvas_w),Float(frame.canvas_h)), project: project, target: compositionTarget, cb: cb)
+        try layerRenderer.encode(effects.layers, canvas: SIMD2(Float(frame.canvas_w),Float(frame.canvas_h)), project: project, target: compositionTarget, cb: cb,
+                                 timeNs: frame.tl_ns,framesPerSecond: framesPerSecond)
         if let intermediate { try layerRenderer.resolve(intermediate,to: target,in: cb) }
         // CVMetalTexture and its IOSurface must survive until GPU completion.
         let retainedMatte = matte, retainedMatteTexture=matteTexture, retainedColorLUT = colorLUT, retainedBlurredCamera=blurredCamera

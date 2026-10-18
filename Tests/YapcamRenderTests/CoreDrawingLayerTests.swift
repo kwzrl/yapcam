@@ -46,6 +46,66 @@ final class CoreDrawingLayerTests: XCTestCase {
         XCTAssertEqual(legacy.count,2)
         guard case .text("⌘K",_,_)=legacy[1].content else { return XCTFail("Expected joined legacy text") }
     }
+    func testAutoSampledPrivacyFillDecodesStrictlyAndLegacyDefaultsCustom() throws {
+        let decoder=JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
+        var value: [String:Any]=[
+            "id":"cover","purpose":"privacy_mask","kind":"highlight","fill_policy":"auto_sampled",
+            "rect":[16,8,32,24],"corner_radius":4,"opacity":1,"dim_opacity":0,
+            "fill":[0,0,0,1],"stroke":[0,0,0,0],"stroke_width":0
+        ]
+        func layer() throws -> RenderLayer {
+            try decoder.decode(CoreDrawingLayer.self,from: JSONSerialization.data(withJSONObject: value)).drawingLayer()
+        }
+        let automatic=try layer()
+        XCTAssertEqual(automatic.id,"cover"); XCTAssertEqual(automatic.purpose,.privacyMask)
+        XCTAssertEqual(automatic.fillPolicy,.autoSampled)
+
+        value.removeValue(forKey: "fill_policy")
+        XCTAssertEqual(try layer().fillPolicy,.custom,"Older Core retains the authored fill")
+        value["fill_policy"]="auto_sampled"; value["purpose"]="highlight"
+        XCTAssertThrowsError(try layer())
+        value["purpose"]="privacy_mask"; value["fill_policy"]="guess"
+        XCTAssertThrowsError(try layer())
+    }
+    func testAutoSampledFillPlanUsesFourCanvasPixelsAndSixFrameMean() throws {
+        let plan=try AutoSampledFillPlan(rect: CGRect(x: 20,y: 30,width: 40,height: 20),canvas: SIMD2(100,100),targetWidth: 200,targetHeight: 200)
+        XCTAssertEqual(plan.regions,[
+            .init(x: 32,y: 52,width: 96,height: 8),
+            .init(x: 32,y: 100,width: 96,height: 8),
+            .init(x: 32,y: 60,width: 8,height: 40),
+            .init(x: 120,y: 60,width: 8,height: 40)
+        ])
+        XCTAssertEqual(plan.sampleCount,2_176)
+        let clipped=try AutoSampledFillPlan(rect: CGRect(x: 0,y: 0,width: 10,height: 10),canvas: SIMD2(100,100),targetWidth: 100,targetHeight: 100)
+        XCTAssertEqual(clipped.sampleCount,96)
+
+        var history: [SIMD3<Float>]=[]
+        for value in 1...6 { _=AutoSampledFillPlan.smooth(SIMD3(Float(value),0,0),history: &history) }
+        XCTAssertEqual(AutoSampledFillPlan.smooth(SIMD3(7,0,0),history: &history).x,4.5,accuracy: 0.000_001)
+        XCTAssertEqual(history.count,6)
+    }
+    func testAutoSampledCoverUsesExteriorColorInsteadOfAuthoredFallbackOnHost() throws {
+        _ = try requireRenderDevice()
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("yapcam-auto-mask-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("recording"),withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("{\"segments\":[]}".utf8).write(to: root.appendingPathComponent("recording/session.json"))
+        let content=RenderLayer.Content.highlight(dimOpacity: 0,fill: SIMD4(0,0,0,1),stroke: .zero,strokeWidth: 0)
+        let rect=CGRect(x: 16,y: 8,width: 32,height: 24)
+        let custom=RenderLayer(content: content,rect: rect,purpose: .privacyMask,id: "cover")
+        let automatic=RenderLayer(content: content,rect: rect,purpose: .privacyMask,id: "cover",fillPolicy: .autoSampled)
+        func source(_ layer: RenderLayer) -> TestSource {
+            TestSource(package: root,layers: [layer]) { ns in
+                var frame=YcFrame(); frame.tl_ns=ns; frame.canvas_w=64; frame.canvas_h=40
+                frame.background_color=(1,1,1,1); frame.click_progress = -1; return frame
+            }
+        }
+        let customSource=source(custom),autoSource=source(automatic),center=(20*64+32)*4
+        let customPixels=try RenderTests().pixels(customSource.frame(atNs: 0),source: customSource,width: 64,height: 40)
+        let autoPixels=try RenderTests().pixels(autoSource.frame(atNs: 0),source: autoSource,width: 64,height: 40)
+        XCTAssertLessThan(customPixels[center],8)
+        for channel in 0..<3 { XCTAssertGreaterThan(autoPixels[center+channel],242) }
+    }
     func testRealCoreAnnotationsCaptionsReactionsAndFinalFadeUseOneLayerList() throws {
         let fixture=URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/synthetic/basic.yapcam")
         let package=FileManager.default.temporaryDirectory.appendingPathComponent("yapcam-core-text-\(UUID().uuidString).yapcam")

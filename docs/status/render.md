@@ -1,6 +1,112 @@
-READY R7 integration2 410eec9+worktree | corrected Render's stale revision-4 camera inset golden and the export test's AVAssetReader marker-buffer miscount; refreshed/relinked Core; 2 focused portable Swift PASS + Core revision-4 Rust PASS; native Metal export rerun remains Lead-owned.
+READY NEXT MKT-062 worktree on 95e4b4c + Lead checkpoint/push required | Core's new `auto_sampled` privacy-fill policy is consumed fail-closed; GPU median samples the exact four-canvas-pixel exterior ring per frame and smooths six frames, including continuous parallel-export history | offline Metal compile PASS; Render 287 = 196 PASS / 91 explicit skips, Core Swift 93 PASS, Rust 182 PASS / 1 intentional ignore; zero failures | no independently actionable Render item remains.
 
-## Round 7 integration 2 corrections
+## Post-Round 7 next-round work
+
+### MKT-062 auto-sampled privacy cover fill — done
+
+- Core now publishes the research-specified `custom` / `auto_sampled`
+  `fill_policy` plus stable layer identity. Render defaults an absent policy to
+  `custom` for saved-project compatibility and rejects Auto unless the layer is
+  an identified privacy-mask highlight.
+- Auto computes four non-overlapping target-pixel regions corresponding to the
+  four-canvas-pixel ring immediately outside the mask, accumulates a per-channel
+  GPU histogram of the unoverlaid composition, selects the median every frame,
+  and averages the latest six medians. A canvas-edge mask clips the ring; a
+  canvas-covering mask with no exterior samples safely retains its authored
+  custom fallback.
+- State is keyed by stable Core layer ID, resets after a discontinuous seek,
+  and does not resample duplicate evaluations of one timestamp. The second
+  experimental parallel-export segment pre-rolls the preceding five exact
+  frame-grid timestamps, preserving the same six-frame window as serial export.
+- Verification: strict Core-policy/legacy decoding, ring geometry, six-sample
+  mean and parallel pre-roll grid are 3 portable PASS; the complete
+  `YapcamRenderTests` suite is 287 tests = 196 PASS / 91 explicit
+  hardware-or-opt-in skips / 0 failures. After rebuilding the current Rust
+  archive and forcing a clean test-bundle relink, the exact Core producer/
+  typed-Swift consumer test passes; full Core Swift is 93 PASS and Rust is 182
+  PASS / 1 intentional long-stress ignore. The actual embedded shader compiles
+  with the mounted Metal 17.6 toolchain. A white-source/native pixel gate proves
+  Auto replaces the authored black fallback and checks the research `white ±5%`
+  threshold, but explicitly skips here because Metal/media services are absent.
+
+### Exhausted queue / external gates
+
+- Git metadata remains outside this sandbox's writable roots. The requested
+  merge of `main 6123503` failed creating `ORIG_HEAD.lock`; staging/commit/push
+  then failed creating the worktree `index.lock`. Lead must checkpoint the seven
+  listed modified files and merge the three main-only release/QA commits. No
+  source overlap exists between those main commits and this Render package.
+- F17 reused-reader random-seek p95 and F18 4K60 throughput were not launched.
+  At **2026-10-18 06:26 CEST**, this is still before Lead's stated QA-soak end
+  of roughly 13:30, and the earlier process-ownership guard could not read the
+  process list. The machine therefore cannot be certified otherwise idle.
+- Native pixel/quality, real camera/person, audio-device, Retina and second-Mac
+  acceptance remain host/hardware work. This sandbox's Metal/media gate skipped
+  explicitly at 06:24 CEST; experimental VFR PTS/duration tracing remains an
+  opt-in native-host diagnostic.
+- B-17/MKT-101 still lacks research-required typed bezel family, screen class,
+  orientation, safe-inset and corner-radius render metadata. MKT-002 still lacks
+  a licensed redistributable model plus quality/performance fixtures. Neither is
+  safely implementable from dimensions or a cosmetic switch, so no speculative
+  renderer feature was added.
+
+The remaining document is the closed Round 7 record.
+
+READY R7 FINAL main39cc258 | all Render R7/R7b source and integration corrections are merged for 0.11.0; Lead reports Rust182 + Swift Testing973 + XCTest288 green | release frozen: only live-soak bug fixes may enter 0.11.0 before 07:15; native quality/performance and dependency-backed follow-ups remain open.
+
+## Final Round 7 summary
+
+### Done and merged for 0.11.0
+
+- New-project Core motion/camera contracts are consumed and guarded: BS-1/3/4,
+  CAM-06/14/21, revision-4 3% camera edge distance, 0.6 zoom shrink,
+  fullscreen aspect-fill crop, animated layout opacity/blur, and frozen
+  revisions 0...3 geometry. The stale 5% Render golden was corrected.
+- S-07 preview Quality/Performance and paused-idle resource release are
+  implemented. S-04 retains all four compression choices while Web and Web
+  (Low) correctly reject 4K.
+- MKT-019 Ripple has a distinct typed three-ring renderer contract; Circle and
+  legacy projects retain their prior single-ring behavior. MKT-115 missing or
+  undecodable custom backgrounds fall back to Deep Slate instead of aborting.
+- R7b Render work is integrated: hardware-decoder control, bounded low-memory
+  export, finite GIF loops, semantic keycaps, velocity-aware audio scrubbing,
+  frame-aligned parallel export, optional voice-isolation bridge, and the
+  Inspector's exact click-preview synthesis API.
+- Integration 2's apparent `[16,16,16]` export count was a test bug, not a
+  low-memory/parallel encoder bug: compressed AVAssetReader output may include
+  zero-sample marker buffers. The gate now counts media samples, verifies the
+  twelve submitted frames independently, and has a portable 200 ms × 60 fps
+  serial/parallel regression.
+- All seven teams are merged at `main 39cc258`. Lead's final integrated gate is
+  Rust 182, Swift Testing 973, and XCTest 288 green. Render has no unmerged R7
+  source change; this status update is documentation-only.
+
+### Open after the 0.11.0 freeze
+
+- F17 reused-reader random-seek p95 and F18 4K60 export throughput remain
+  unmeasured against their Round 4 targets. Earlier runs were correctly blocked
+  by unverifiable Yapcam process ownership; the release freeze now supersedes
+  further measurement for 0.11.0.
+- Native visual/quality acceptance remains open for Ripple pixels, camera
+  transition blur/crop, custom-background fallback, preview quality modes,
+  cutout/mask edges, LUTs and shared blur masks. Real camera/person,
+  microphone/stereo, voice-isolation quality, Retina and second-Mac checks also
+  require the corresponding hardware or logged-in host.
+- Experimental VFR media PTS/duration diagnostics remain opt-in pending the
+  strict native host trace; product VFR stays off by default.
+- Deferred dependency-backed work is not in 0.11.0: MKT-062 auto-sampled
+  drawing fill needs a typed Core policy; B-17/MKT-101 device frames need typed
+  bezel/classification metadata; MKT-002 super-resolution needs a licensed
+  redistributable model and quality/performance fixtures.
+- Until 07:15, only a bug reproduced by QA's live soak may change the release;
+  report any such fix and its commit to Lead. Other work belongs to the next
+  round on `team/render`.
+
+The sections below are the implementation record captured before final
+integration. Their old “checkpoint needed” wording is historical; the final
+shipping/open disposition above supersedes it.
+
+## Round 7 integration 2 corrections (historical)
 
 - CameraProjectTests was wrong; no Core request is needed. Core's revision-4
   table and implementation both specify `edge_distance_ratio = 0.03`, and its

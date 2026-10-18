@@ -41,6 +41,16 @@ struct ParallelExportPlan: Sendable, Equatable {
         }
         return Self(ranges: [range])
     }
+    /// Temporal render effects need the same bounded history at a parallel
+    /// segment boundary that they would have received in a serial export.
+    func prerollTimestamps(for segment: Int,fps: Int,historyFrames: Int) -> [Int64] {
+        guard ranges.indices.contains(segment),segment>0,historyFrames>0 else { return [] }
+        let precedingCount=ranges[..<segment].reduce(0) {
+            $0+ExportTiming.frameCount(durationNs: Int64($1.count),fps: fps)
+        }
+        let first=max(0,precedingCount-historyFrames)
+        return (first..<precedingCount).map { ranges[0].lowerBound+ExportTiming.offsetNs(index: $0,fps: fps) }
+    }
 }
 
 private final class ParallelExportProgress: @unchecked Sendable {
@@ -114,6 +124,7 @@ public final class Exporter: @unchecked Sendable {
     private let destination: URL
     private let videoPipelineDepth: Int
     private let callbackVideo: Bool
+    private let temporalPrerollNs: [Int64]
     private let lock = NSLock()
     private var running = false
     private var completedMetrics: ExportMetrics?
@@ -139,8 +150,10 @@ public final class Exporter: @unchecked Sendable {
     }
     // Depth 1 retains the serial baseline for matched host profiling. The public
     // path bounds overlap to two frames; no unbounded render-ahead queue.
-    init(project: any RenderProjectSource, settings: ExportSettings, destination: URL,videoPipelineDepth: Int,callbackVideo: Bool = true) throws {
+    init(project: any RenderProjectSource, settings: ExportSettings, destination: URL,videoPipelineDepth: Int,callbackVideo: Bool = true,
+         temporalPrerollNs: [Int64] = []) throws {
         self.callbackVideo=callbackVideo
+        self.temporalPrerollNs=temporalPrerollNs
         guard (1...2).contains(videoPipelineDepth) else { throw RenderError.invalidSettings("Invalid export pipeline depth") }
         self.videoPipelineDepth=videoPipelineDepth
         self.project = try project.renderSnapshot()
@@ -230,7 +243,8 @@ public final class Exporter: @unchecked Sendable {
             options.parallelSegments=false
             return try Exporter(project: project,settings: options,
                                 destination: directory.appendingPathComponent("segment-\(index).\(settings.format.rawValue)"),
-                                videoPipelineDepth: videoPipelineDepth,callbackVideo: callbackVideo)
+                                videoPipelineDepth: videoPipelineDepth,callbackVideo: callbackVideo,
+                                temporalPrerollNs: plan.prerollTimestamps(for: index,fps: settings.fps,historyFrames: 5))
         }
         try await withThrowingTaskGroup(of: Int.self) { group in
             for index in children.indices {
@@ -342,7 +356,11 @@ public final class Exporter: @unchecked Sendable {
     private func submitRender(index: Int, range: Range<Int64>, pool: CVPixelBufferPool, compositor: FrameCompositor, queue: MTLCommandQueue, cache: CVMetalTextureCache) throws -> PendingExportFrame {
         let offset = ExportTiming.offsetNs(index: index,fps: settings.fps)
         let timestamp = range.lowerBound + offset
-        let frame = try project.frame(atNs: min(timestamp, range.upperBound - 1))
+        return try submitRender(index: index,timestampNs: min(timestamp,range.upperBound-1),pool: pool,compositor: compositor,queue: queue,cache: cache)
+    }
+    private func submitRender(index: Int,timestampNs: Int64,pool: CVPixelBufferPool,compositor: FrameCompositor,
+                              queue: MTLCommandQueue,cache: CVMetalTextureCache) throws -> PendingExportFrame {
+        let frame = try project.frame(atNs: timestampNs)
         var buffer: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else { throw RenderError.metal("Cannot allocate export frame") }
         let target = try TextureFrame(buffer: buffer, cache: cache, time: .zero, usage: [.shaderRead,.renderTarget])
@@ -372,6 +390,16 @@ public final class Exporter: @unchecked Sendable {
         guard writer.canAdd(video) else { throw RenderError.write("Requested video codec is unavailable") }
         writer.add(video)
         let pool = try makePool(width: width, height: height)
+        // Parallel child two reconstructs the five preceding evaluations so
+        // six-frame smoothing is byte-for-byte continuous across the join.
+        for (index,timestamp) in temporalPrerollNs.enumerated() {
+            try Task.checkCancellation()
+            let warm=try autoreleasepool {
+                try submitRender(index: -(temporalPrerollNs.count-index),timestampNs: timestamp,pool: pool,
+                                 compositor: compositor,queue: queue,cache: cache)
+            }
+            try warm.complete()
+        }
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: nil)
         // Microphone channel conversion can prepare media even with DSP disabled.
         let preparationWeight=settings.includeAudio ? 0.15 : 0
