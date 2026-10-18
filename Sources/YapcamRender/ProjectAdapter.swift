@@ -98,8 +98,9 @@ public extension FrameCompositor {
 }
 
 @MainActor public extension PreviewPlayer {
-    convenience init(project: Project,speechEnhancement: SpeechEnhancementSettings? = nil) throws {
-        try self.init(project: project as any RenderProjectSource,speechEnhancement: speechEnhancement)
+    convenience init(project: Project,speechEnhancement: SpeechEnhancementSettings? = nil,hardwareDecodingEnabled: Bool = true) throws {
+        try self.init(project: project as any RenderProjectSource,speechEnhancement: speechEnhancement,
+                      hardwareDecodingEnabled: hardwareDecodingEnabled)
         observeChanges(name: Project.didChange,object: project)
     }
 }

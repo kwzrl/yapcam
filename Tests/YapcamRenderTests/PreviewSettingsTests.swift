@@ -3,6 +3,12 @@ import MetalKit
 @testable import YapcamRender
 
 final class PreviewSettingsTests: XCTestCase {
+    func testThirtySecondIdlePolicyReleasesOnlyPausedPreview() {
+        XCTAssertFalse(PreviewIdlePolicy.shouldRelease(lastActivity: 10,now: 39.999,isPlaying: false))
+        XCTAssertTrue(PreviewIdlePolicy.shouldRelease(lastActivity: 10,now: 40,isPlaying: false))
+        XCTAssertFalse(PreviewIdlePolicy.shouldRelease(lastActivity: 10,now: 50,isPlaying: true))
+        XCTAssertFalse(PreviewIdlePolicy.shouldRelease(lastActivity: .nan,now: 50,isPlaying: false))
+    }
     func testPixelCapsResolutionAndInvalidRequests() throws {
         let backing=CGSize(width: 3840,height: 2160)
         XCTAssertEqual(try PreviewSettings().drawableSize(forBackingSize: backing),backing)

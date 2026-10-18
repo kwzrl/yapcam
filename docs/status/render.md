@@ -1,3 +1,97 @@
+READY R7b be4dabb+worktree | B-14 hardware decode, B-15 bounded-memory export, MKT-060 finite GIF loops, MKT-076 semantic keycaps, MKT-098 audio scrub, MKT-157 parallel export, MKT-208 preview idle release, MKT-210 voice-isolation bridge, and Inspector's exact click-sound API are implemented; R7 contract gates await Lead's Core R7b sync | 9 new portable tests PASS / 1 explicit Metal-media skip; full Render 181 PASS / 90 explicit skips / 11 pending-Core failures; native F17/F18 correctly not launched because process ownership remains unverifiable.
+
+## Round 7b — requests, remaining research, and handoffs
+
+R7 REC B-14 | worktree on be4dabb (Lead checkpoint needed) | `ReferenceExportTests.testSoftwareDecoderAndLowMemoryPoliciesReachReaderAndExporter` | live: not verified; `ExportSettings.hardwareDecodingEnabled` reaches AVAssetReader's public VideoToolbox decoder specification and defaults true.
+R7 REC B-15 / MKT-134 | worktree on be4dabb (Lead checkpoint needed) | `ReferenceExportTests.testSoftwareDecoderAndLowMemoryPoliciesReachReaderAndExporter` | live: not verified; low-memory mode retains at most two in-flight export frames, two decoded frames per source, and smaller compositor image/source caches.
+R7 MKT-060 | worktree on be4dabb (Lead checkpoint needed) | `ReferenceExportTests.testFiniteGIFLoopCountPolicyAndValidation` | live: not verified; GIFs retain Forever/Once and now accept validated finite loop counts 2...10.
+R7 MKT-076 | worktree on be4dabb + Core 9281d80 sync needed | `CoreDrawingLayerTests.testSemanticKeycapsExpandPlateGlyphAndModifierNameWithLegacyFallback` PASS | live: not verified; typed caps expand into separate styled plates and glyphs with small modifier names, while absent `keycaps` retains the old joined-text raster path.
+R7 MKT-098 / S-EDT-31 | worktree on be4dabb (Lead checkpoint needed) | `AudioScrubberTests` 2 PASS | live: not verified; public `AudioScrubber` produces 40 ms grains at 0.5...2x, reverses negative-velocity PCM, applies 5 ms edge fades, and is silent at zero velocity.
+R7 MKT-157 | worktree on be4dabb (Lead checkpoint needed) | `ReferenceExportTests.testParallelExportPlanPreservesContiguousFrameGrid` PASS + real-file parity gate explicit host skip | live: not verified; opt-in `parallelSegments` renders two frame-aligned ranges concurrently, passthrough-joins them without another compression generation, and publishes atomically.
+R7 MKT-208 | worktree on be4dabb (Lead checkpoint needed) | `PreviewSettingsTests.testThirtySecondIdlePolicyReleasesOnlyPausedPreview` | live: not verified; paused preview releases decoder/compositor caches after 30 s and play/seek cancels the idle release.
+R7 MKT-210 | worktree on be4dabb (Lead checkpoint needed) | `SpeechEnhancementTests.testVoiceIsolationBridgeIsOptionalAndSettingsRoundTrip` | live: not verified; optional voice isolation stages a package-safe file through an installable Capture bridge and falls back to existing deterministic DSP when unavailable or failing.
+R7 Inspector click preview request | worktree on be4dabb (Lead checkpoint needed) | `AudioOverlayTests.testPublicClickPreviewUsesExactExportSynthesis` | live: not verified; Inspector can call public `ProceduralAudio.clickSampleWAV(variant:)`, which uses the same synthesis as export.
+
+Focused release verification for these additions is **9 portable PASS / 1
+explicit Metal-media skip / 0 failures**. The
+voice-isolation test rebuilt all products successfully; warnings are pre-existing
+deprecation/isolation warnings outside this change. Render did not rerun the two
+legacy CAM-14/CAM-21 gates against stale Core. Core reports `READY R7b 9281d80`
+with revisions 0...3 byte-identical, Circle 400 ms, and rev4 Ripple 450 ms / 590
+ms total; Lead must sync that checkpoint before Render's final gate rerun.
+The full current-archive Render run executed **282 tests: 181 PASS / 90 explicit
+hardware-or-opt-in skips / 11 failures**. All 11 failures are the expected stale
+Core producer boundary: new-project camera/zoom defaults (5 assertions), Ripple
+kind/timing (5), and frame-zero lens lead-in (1). The stricter revisions 0...3
+legacy geometry gate already passes. No Render-owned regression failed.
+
+F17/F18 were not launched. At exactly **2026-10-18 03:44:23 CEST** the required
+`pgrep -fl 'round6-soak|Yapcam.app/Contents/MacOS'` guard returned `sysmond service
+not found` / `Cannot get process list`. Render therefore cannot establish that no
+Yapcam process is running or that the machine is otherwise idle, and remains
+fail-closed without launching, signalling, or stopping an app.
+
+### Round 7b requests
+
+- UI/Editor B-14/B-15/MKT-157: expose the existing Settings choices by carrying
+  `hardwareDecodingEnabled`, `lowMemory`, and `parallelSegments` into
+  `ExportSettings`. Pass the same
+  hardware-decoding value into `PreviewPlayer(...hardwareDecodingEnabled:)` so
+  the Advanced disable-hardware switch governs encoding and decoding. Low-memory
+  mode is export-only; the validated policy is available as
+  `Exporter.maxInFlightFrames` plus reduced compositor/decoder retention.
+  “Faster export (experimental, parallel segments)” maps to `parallelSegments`;
+  leave it off by default and show that it uses more CPU and memory.
+- Inspector click preview: call
+  `ProceduralAudio.clickSampleWAV(variant: AudioOverlay.Click)`; do not maintain a
+  second synthesizer. The returned WAV is 48 kHz mono and sample-identical to the
+  export overlay.
+- Editor MKT-098: retain one `AudioScrubber`, call async `prepare(project:)` when
+  the document changes, `scrub(toNs:velocity:)` while dragging the timeline, and
+  `silence()` on drag end/cancel (or after an 80 ms UI inactivity debounce).
+- Capture/UI MKT-210: install the system service once with
+  `VoiceIsolationBridge.install { source, destination in ... }`; set
+  `SpeechEnhancementSettings.voiceIsolation = true` only when the user selects
+  voice isolation. Render deliberately has no Capture dependency; failure falls
+  back to the existing speech DSP and never strands the staged file.
+- Core MKT-062: add an explicit drawing fill policy (`custom` / `autoSampled`)
+  to the typed layer query. Auto requires the renderer to distinguish the mode
+  before it can sample a 4 px exterior ring per frame and smooth six samples;
+  guessing from the fill color would change saved-project semantics.
+- Core/Editor B-17 + MKT-101: provide a typed device-frame choice and screen
+  classification in render options. The renderer needs exact bezel family,
+  orientation, safe inset and corner-radius values; no device is inferred from
+  arbitrary pixel dimensions.
+- Lead MKT-002: supply a redistributable super-resolution model, its license,
+  fixture inputs and expected quality/performance gates. Render will not ship a
+  fake “AI” scaler or silently download a model.
+
+Research dispositions already satisfied by the shared renderer: MKT-047 renders
+downloaded backgrounds through the existing imported-image path; MKT-073 uses
+the existing arbitrary audio overlay/mix path; MKT-082 uses the bounded FIFO
+`ExportScheduler`; and MKT-051/MKT-155 use the existing blur and stereo capture
+contracts. MKT-062, B-17/MKT-101 and MKT-002 remain explicit producer
+contract/model blockers above rather than inert Render switches.
+
+Lead can checkpoint the Render-owned work as four reviewable packages:
+
+1. Export/GIF/performance: `ExportSettings.swift`, `Exporter.swift`,
+   `FrameSource.swift`, `FrameCompositor.swift`, `GIFPalette.swift`,
+   `ProjectAdapter.swift`, `ReferenceExportTests.swift`.
+2. Preview/audio scrub: `PreviewPlayer.swift`, NEW `AudioScrubber.swift`,
+   `PreviewSettingsTests.swift`, NEW `AudioScrubberTests.swift`.
+3. Click/voice processing: `AudioOverlays.swift`, `SpeechDSP.swift`,
+   `SpeechAudioPreparation.swift`, `AudioOverlayTests.swift`,
+   `SpeechEnhancementTests.swift`.
+4. Semantic keycaps (integrate with Core 9281d80): `CoreDrawingLayers.swift`,
+   `RenderLayers.swift`, `CoreDrawingLayerTests.swift`; plus this status file.
+
+Lead-owned `docs/SWIFT_API.md` should mirror the additive public APIs:
+`ExportSettings.hardwareDecodingEnabled`, `.lowMemory`, `.parallelSegments`,
+`.gifLoopCount`; `PreviewPlayer(...hardwareDecodingEnabled:)`; `AudioScrubber`;
+`SpeechEnhancementSettings.voiceIsolation`; `VoiceIsolationBridge`; and
+`ProceduralAudio.clickSampleWAV(variant:)`.
+
 READY R7 69b040a+worktree + Lead checkpoint needed | Render-owned BS-1/3/4 and CAM-06/14/21 consumption/goldens, S-07, S-04, MKT-019 and MKT-115 complete; integration HOLD is limited to Core's revision gate and 450 ms Ripple clock below | portable/legacy focused 6 PASS / 4 explicit Metal skips; offline Metal compile PASS; pending-Core exact gates 2 FAIL / 27 assertions.
 
 BLOCKED R7 integration | pending Core archive 3ad03ae applies CAM-14/CAM-21 to legacy revisions and publishes a 400 ms Ripple ring lifetime instead of MKT-019's required 450 ms | exact gates: `CameraProjectTests.testLegacyProjectCameraLayoutGeometryStaysByteIdentical` and `CoreCameraStyleTests.testCoreRippleContractMapsKindDurationAndSnapshot`. Full pending-Core preflight before the stricter Ripple assertion: 273 tests, 183 pass / 89 hardware-or-opt-in skips / 1 failed test with 24 assertions. Current focused preflight: both gates fail with 27 assertions (24 legacy across revisions 0...3, 3 Ripple duration/clock). Render implementation otherwise ready for final verification after both Core corrections land.

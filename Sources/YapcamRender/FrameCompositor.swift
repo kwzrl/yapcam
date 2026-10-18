@@ -23,6 +23,8 @@ public final class FrameCompositor: @unchecked Sendable {
     private var screenQualityOverride: ScreenQualitySettings?
     private let framesPerSecond: Int
     private let reuseVideoSeekReader: Bool
+    private let hardwareDecodingEnabled: Bool
+    private let lowMemory: Bool
     private var sources: [String: FrameSource] = [:]
     private var images: [String: MTLTexture] = [:]
     private var cursorMetadata: [UInt32: [String: Cursor]] = [:]
@@ -33,8 +35,11 @@ public final class FrameCompositor: @unchecked Sendable {
     private let empty: MTLTexture
 
     public init(device: MTLDevice, project: any RenderProjectSource, framesPerSecond: Int = 60,
-                screenQuality: ScreenQualitySettings? = nil,reuseVideoSeekReader: Bool = true) throws {
+                screenQuality: ScreenQualitySettings? = nil,reuseVideoSeekReader: Bool = true,
+                hardwareDecodingEnabled: Bool = true,lowMemory: Bool = false) throws {
         self.reuseVideoSeekReader=reuseVideoSeekReader
+        self.hardwareDecodingEnabled=hardwareDecodingEnabled
+        self.lowMemory=lowMemory
         guard (1...60).contains(framesPerSecond) else { throw RenderError.invalidSettings("Compositor frame rate must be 1...60") }
         try screenQuality?.validate()
         screenQualityOverride=screenQuality
@@ -63,6 +68,15 @@ public final class FrameCompositor: @unchecked Sendable {
     }
     /// Mark media caches stale without waiting for an in-flight decode on the UI thread.
     public func invalidateSources() { invalidationLock.withLock { needsInvalidation = true } }
+    /// Drop retained preview decoders and authored textures after an idle period.
+    /// The next frame reopens them; project state and rendered output are unchanged.
+    public func releaseIdleResources() {
+        lock.withLock {
+            sources.removeAll(); images.removeAll(); cameraLUTs.removeAll(); cursorMetadata.removeAll()
+            vectorCursors.removeAll(); cameraEffects.invalidate(); layerRenderer.invalidate()
+            CVMetalTextureCacheFlush(cache,0)
+        }
+    }
     /// Refresh authored assets while retaining the unchanged recording's decoders.
     func invalidateVisualAssets() { invalidationLock.withLock { needsVisualInvalidation = true } }
     var sourceOpenCount: Int { lock.withLock { totalSourceOpens } }
@@ -78,8 +92,10 @@ public final class FrameCompositor: @unchecked Sendable {
         guard sample.present != 0 else { return nil }
         guard let segment = manifest.segment(at: sample.segment), let path = segment.files[track] else { throw RenderError.missingMedia("Missing \(track) in segment \(sample.segment)") }
         if sources[path] == nil {
-            if sources.count >= 3 { sources.removeAll() }
-            sources[path] = try FrameSource(url: packageMediaURL(path, root: project.packageURL.appendingPathComponent("recording")), cache: cache,reuseSeekReader: reuseVideoSeekReader)
+            if sources.count >= (lowMemory ? 1 : 3) { sources.removeAll() }
+            sources[path] = try FrameSource(url: packageMediaURL(path, root: project.packageURL.appendingPathComponent("recording")),cache: cache,
+                                            reuseSeekReader: reuseVideoSeekReader,hardwareDecodingEnabled: hardwareDecodingEnabled,
+                                            frameCacheCapacity: lowMemory ? 2 : 4)
             totalSourceOpens += 1 }
         if track=="camera", sources[path]!.hasEnded(atNs: sample.file_ns) { return nil }
         return try sources[path]!.frame(atNs: sample.file_ns)
@@ -87,7 +103,7 @@ public final class FrameCompositor: @unchecked Sendable {
     private func image(_ url: URL) throws -> MTLTexture {
         if let cached = images[url.path] { return cached }
         let texture = try loader.newTexture(URL: url, options: [.SRGB: true, .textureUsage: MTLTextureUsage.shaderRead.rawValue])
-        if images.count >= 8 { images.removeAll() }
+        if images.count >= (lowMemory ? 2 : 8) { images.removeAll() }
         images[url.path] = texture; return texture
     }
     struct Cursor: Decodable { var file: String; var hotspot: [Double]; var sizePoints: [Double]; var shape: String?; enum CodingKeys: String, CodingKey { case file, hotspot, sizePoints = "size_points", shape } }
