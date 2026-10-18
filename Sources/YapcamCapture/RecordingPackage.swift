@@ -129,15 +129,20 @@ struct AudioMetadata: Codable, Sendable {
     var speechEnhancement: Bool = false
     /// The recording-time choice to retain both microphone channels in the project.
     var stereoMicrophone: Bool = false
+    /// True only when this track was captured through Apple's voice-processing
+    /// input with automatic gain control enabled.
+    var automaticGain: Bool = false
     enum CodingKeys: String, CodingKey {
         case deviceName = "device_name", sampleRate = "sample_rate", channels
         case speechEnhancement = "speech_enhancement", stereoMicrophone = "stereo_mic"
+        case automaticGain = "automatic_gain"
     }
     init(deviceName: String? = nil, sampleRate: Int, channels: Int, speechEnhancement: Bool = false,
-         stereoMicrophone: Bool = false) {
+         stereoMicrophone: Bool = false, automaticGain: Bool = false) {
         self.deviceName = deviceName; self.sampleRate = sampleRate; self.channels = channels
         self.speechEnhancement = speechEnhancement
         self.stereoMicrophone = stereoMicrophone
+        self.automaticGain = automaticGain
     }
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -146,6 +151,7 @@ struct AudioMetadata: Codable, Sendable {
         channels = try values.decode(Int.self, forKey: .channels)
         speechEnhancement = try values.decodeIfPresent(Bool.self, forKey: .speechEnhancement) ?? false
         stereoMicrophone = try values.decodeIfPresent(Bool.self, forKey: .stereoMicrophone) ?? false
+        automaticGain = try values.decodeIfPresent(Bool.self, forKey: .automaticGain) ?? false
     }
     func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -154,6 +160,7 @@ struct AudioMetadata: Codable, Sendable {
         try values.encode(channels, forKey: .channels)
         if speechEnhancement { try values.encode(true, forKey: .speechEnhancement) }
         if stereoMicrophone { try values.encode(true, forKey: .stereoMicrophone) }
+        if automaticGain { try values.encode(true, forKey: .automaticGain) }
     }
 }
 struct SegmentMetadata: Codable, Sendable {

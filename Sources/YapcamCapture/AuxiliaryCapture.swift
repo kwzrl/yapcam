@@ -9,8 +9,11 @@ final class AuxiliaryCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private let writer: SegmentWriter
     private let fps: Int
     typealias FindDevice = @Sendable (String, AVMediaType) throws -> AVCaptureDevice
+    typealias MakeVoiceProcessingMicrophone = @Sendable (SegmentWriter) -> any VoiceProcessingMicrophoneCapturing
     private let findDevice: FindDevice
+    private let makeVoiceProcessingMicrophone: MakeVoiceProcessingMicrophone
     private var sessions: [AVCaptureSession] = [] // control queue only
+    private var voiceProcessingMicrophones: [any VoiceProcessingMicrophoneCapturing] = [] // control queue only
     private var observers: [NSObjectProtocol] = []
     private let sessionLock = NSLock()
     private var outputSessions: [ObjectIdentifier: AVCaptureSession] = [:] // sessionLock
@@ -26,11 +29,17 @@ final class AuxiliaryCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard let device = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: media, position: .unspecified)
             .devices.first(where: { $0.uniqueID == id }), device.isConnected else { throw CaptureError.deviceLost(id) }
         return device
-    }) { self.writer = writer; self.fps = fps; self.findDevice = findDevice }
+    }, makeVoiceProcessingMicrophone: @escaping MakeVoiceProcessingMicrophone = {
+        VoiceProcessingMicrophoneCapture(writer: $0)
+    }) {
+        self.writer = writer; self.fps = fps; self.findDevice = findDevice
+        self.makeVoiceProcessingMicrophone = makeVoiceProcessingMicrophone
+    }
 
     struct Metadata: Sendable { var mic: AudioMetadata?; var camera: CameraMetadata? }
 
     func start(microphoneID: String?, cameraID: String?, recordStereoMicrophone: Bool = false,
+               automaticMicrophoneGain: Bool = false,
                cameraMaxResolution: CameraMaxResolution = .hd1080) async -> Metadata {
         await withCheckedContinuation { continuation in
             control.async {
@@ -39,6 +48,30 @@ final class AuxiliaryCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     guard let id else { continue }
                     do {
                         let device = try self.findDevice(id, media)
+                        if media == .audio,
+                           AutomaticMicrophoneGainPolicy.backend(enabled: automaticMicrophoneGain) == .voiceProcessing {
+                            let channels = MicrophoneChannelPolicy.outputChannels(
+                                availableChannels: MicrophoneChannelPolicy.availableChannels(device),
+                                recordStereoMicrophone: recordStereoMicrophone)
+                            let voice = self.makeVoiceProcessingMicrophone(self.writer)
+                            do {
+                                result.mic = try voice.start(deviceUID: device.uniqueID,
+                                    deviceName: device.localizedName, requestedChannels: channels)
+                                self.voiceProcessingMicrophones.append(voice)
+                                let name = device.localizedName
+                                self.observers.append(NotificationCenter.default.addObserver(
+                                    forName: AVCaptureDevice.wasDisconnectedNotification,
+                                    object: device, queue: nil) { [weak self] _ in
+                                        self?.writer.deviceUnavailable(.microphone,
+                                            reason: "\(name) disconnected; screen recording continues.")
+                                    })
+                                continue
+                            } catch {
+                                voice.stop()
+                                self.onWarning?(AutomaticMicrophoneGainPolicy.fallbackWarning(
+                                    deviceName: device.localizedName, error: error))
+                            }
+                        }
                         let session = AVCaptureSession()
                         session.beginConfiguration()
                         var committed = false
@@ -109,6 +142,8 @@ final class AuxiliaryCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         await withCheckedContinuation { continuation in
             control.async {
                 self.sessions.forEach { $0.stopRunning() }; self.sessions.removeAll()
+                self.voiceProcessingMicrophones.forEach { $0.stop() }
+                self.voiceProcessingMicrophones.removeAll()
                 self.sessionLock.withLock { self.outputSessions.removeAll(); self.cameraSizes.removeAll() }
                 self.observers.forEach { NotificationCenter.default.removeObserver($0) }; self.observers.removeAll()
                 continuation.resume()

@@ -13,6 +13,7 @@ import Testing
 
 @Test func newCaptureOptionsDecodeOlderPreferencesAndRoundTrip() throws {
     let options = RecordingOptions(target: .display(2), cleanVoiceOnRecord: true, recordStereoMicrophone: true,
+        automaticMicrophoneGain: true,
         hideDesktopIcons: true, captureNotifications: false, outputDirectory: URL(fileURLWithPath: "/tmp"))
     let data = try JSONEncoder().encode(options)
     let roundTrip = try JSONDecoder().decode(RecordingOptions.self, from: data)
@@ -20,14 +21,17 @@ import Testing
     #expect(!roundTrip.captureNotifications)
     #expect(roundTrip.cleanVoiceOnRecord)
     #expect(roundTrip.recordStereoMicrophone)
+    #expect(roundTrip.automaticMicrophoneGain)
     var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     old.removeValue(forKey: "hideDesktopIcons"); old.removeValue(forKey: "captureNotifications")
     old.removeValue(forKey: "cleanVoiceOnRecord"); old.removeValue(forKey: "recordStereoMicrophone")
+    old.removeValue(forKey: "automaticMicrophoneGain")
     let decodedOld = try JSONDecoder().decode(RecordingOptions.self, from: JSONSerialization.data(withJSONObject: old))
     #expect(!decodedOld.hideDesktopIcons)
     #expect(decodedOld.captureNotifications)
     #expect(!decodedOld.cleanVoiceOnRecord)
     #expect(!decodedOld.recordStereoMicrophone)
+    #expect(!decodedOld.automaticMicrophoneGain)
     #expect(decodedOld.excludeYapcamWindows)
     #expect(decodedOld.recordKeystrokes)
 }

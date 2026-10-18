@@ -142,6 +142,9 @@ public struct RecordingOptions: Sendable, Codable {
     public var cleanVoiceOnRecord: Bool
     /// Requests two-channel microphone capture when the selected device exposes it.
     public var recordStereoMicrophone: Bool
+    /// Uses Apple's voice-processing input with automatic gain control. Disabled
+    /// by default so ordinary recording retains the microphone's native levels.
+    public var automaticMicrophoneGain: Bool
     public var cameraID: String?
     public var cameraMaxResolution: CameraMaxResolution
     public var cameraFrameRate: CameraFrameRate
@@ -155,6 +158,7 @@ public struct RecordingOptions: Sendable, Codable {
 
     public init(target: CaptureTarget, systemAudio: Bool = false, microphoneID: String? = nil,
                 cleanVoiceOnRecord: Bool = false, recordStereoMicrophone: Bool = false,
+                automaticMicrophoneGain: Bool = false,
                 cameraID: String? = nil, recordKeystrokes: Bool = true, maxFPS: Int = 0,
                 excludeYapcamWindows: Bool = true, hideDesktopIcons: Bool = false,
                 captureNotifications: Bool = true, systemAudioSelection: SystemAudioSelection? = nil,
@@ -163,6 +167,7 @@ public struct RecordingOptions: Sendable, Codable {
         self.target = target; self.systemAudioSelection = systemAudioSelection ?? (systemAudio ? .allApplications : .off); self.microphoneID = microphoneID
         self.cleanVoiceOnRecord = cleanVoiceOnRecord
         self.recordStereoMicrophone = recordStereoMicrophone
+        self.automaticMicrophoneGain = automaticMicrophoneGain
         self.cameraID = cameraID; self.cameraMaxResolution = cameraMaxResolution; self.cameraFrameRate = cameraFrameRate
         self.recordKeystrokes = recordKeystrokes; self.maxFPS = maxFPS
         self.excludeYapcamWindows = excludeYapcamWindows; self.outputDirectory = outputDirectory
@@ -171,6 +176,7 @@ public struct RecordingOptions: Sendable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case target, systemAudio, systemAudioSelection, microphoneID, cleanVoiceOnRecord, recordStereoMicrophone
+        case automaticMicrophoneGain
         case cameraID, cameraMaxResolution, cameraFrameRate, recordKeystrokes, maxFPS
         case excludeYapcamWindows, hideDesktopIcons, captureNotifications, outputDirectory
     }
@@ -182,6 +188,7 @@ public struct RecordingOptions: Sendable, Codable {
             microphoneID: try values.decodeIfPresent(String.self, forKey: .microphoneID),
             cleanVoiceOnRecord: try values.decodeIfPresent(Bool.self, forKey: .cleanVoiceOnRecord) ?? false,
             recordStereoMicrophone: try values.decodeIfPresent(Bool.self, forKey: .recordStereoMicrophone) ?? false,
+            automaticMicrophoneGain: try values.decodeIfPresent(Bool.self, forKey: .automaticMicrophoneGain) ?? false,
             cameraID: try values.decodeIfPresent(String.self, forKey: .cameraID),
             recordKeystrokes: try values.decodeIfPresent(Bool.self, forKey: .recordKeystrokes) ?? true,
             maxFPS: try values.decodeIfPresent(Int.self, forKey: .maxFPS) ?? 0,
@@ -201,6 +208,7 @@ public struct RecordingOptions: Sendable, Codable {
         try values.encodeIfPresent(microphoneID, forKey: .microphoneID)
         try values.encode(cleanVoiceOnRecord, forKey: .cleanVoiceOnRecord)
         try values.encode(recordStereoMicrophone, forKey: .recordStereoMicrophone)
+        try values.encode(automaticMicrophoneGain, forKey: .automaticMicrophoneGain)
         try values.encodeIfPresent(cameraID, forKey: .cameraID)
         try values.encode(cameraMaxResolution, forKey: .cameraMaxResolution)
         try values.encode(cameraFrameRate, forKey: .cameraFrameRate)

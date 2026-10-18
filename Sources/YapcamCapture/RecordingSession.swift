@@ -277,7 +277,9 @@ import ScreenCaptureKit
         devices.onWarning = writer.onWarning
         self.devices = devices
         let deviceMetadata = await devices.start(microphoneID: options.microphoneID, cameraID: options.cameraID,
-            recordStereoMicrophone: options.recordStereoMicrophone, cameraMaxResolution: options.cameraMaxResolution)
+            recordStereoMicrophone: options.recordStereoMicrophone,
+            automaticMicrophoneGain: options.automaticMicrophoneGain,
+            cameraMaxResolution: options.cameraMaxResolution)
         if var mic = deviceMetadata.mic {
             mic.speechEnhancement = options.cleanVoiceOnRecord
             mic.stereoMicrophone = options.recordStereoMicrophone
@@ -330,6 +332,7 @@ import ScreenCaptureKit
             format.deviceName = manifest?.tracks.mic?.deviceName
             format.speechEnhancement = options.cleanVoiceOnRecord
             format.stereoMicrophone = options.recordStereoMicrophone
+            format.automaticGain = manifest?.tracks.mic?.automaticGain ?? false
             manifest?.tracks.mic = format
         }
     }

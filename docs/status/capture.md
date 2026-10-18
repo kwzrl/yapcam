@@ -1,6 +1,67 @@
-READY R7 59fd0bc+worktree | R7 capture work integrated; FocusEvents stale-lookup regression is now synchronization-driven and deterministic | FocusEvents 7 pass + flaky case 50/50 repetitions + YapcamCaptureTests 192 pass / 7 suites
+READY NEXT 39cc258+worktree | post-R7 MKT-148 real AVAudioEngine voice-processing AGC backend complete; actionable capture backlog empty | 196 capture tests / 7 suites pass; main 6123503 merge + commit/push blocked by read-only Git metadata
 
-R7 FOCUS-FLAKE | 59fd0bc+worktree | appSwitchDuringLookupDiscardsStaleSnapshot | live: deterministic test fix; production periodic polling remains enabled
+NEXT MKT-148 | 39cc258+worktree | automaticGainSelectsARealVoiceProcessingBackendOnlyWhenEnabled + voiceProcessingPCMBecomesHostTimedCaptureSample | live: not verified (no microphone/TCC change)
+
+## Post-R7 capture backlog
+
+- **MKT-148 delivered:** `RecordingOptions.automaticMicrophoneGain` is a
+  backward-compatible, default-off recording option. When enabled, the selected
+  microphone is captured through `AVAudioEngine` with Apple's voice processing and
+  AGC explicitly enabled. The selected Core Audio device is preserved, the engine's
+  output is muted to prevent microphone playback, PCM is copied into host-timed
+  `CMSampleBuffer`s, and pause/stop tears the engine down with the segment. The
+  session manifest records `tracks.mic.automatic_gain` only when AGC actually ran.
+  If the device cannot start voice processing, capture warns and falls back to the
+  ordinary microphone backend instead of silently claiming AGC or dropping audio.
+- **Request UI:** add persisted **Automatic mic gain** (default off), show it only
+  when a microphone is selected, and pass it at record start as
+  `RecordingOptions.automaticMicrophoneGain`. The capture API and legacy migration
+  are ready; UI files are outside this team's ownership.
+- **Validation:** the four new AGC policy/metadata/PCM tests and recording-options
+  migration pass. The complete capture suite passes **196 tests in seven suites**;
+  native microphone/TCC verification remains intentionally unrun.
+- **No remaining actionable capture implementation:** MKT-044 is intentionally
+  skipped by its research spec. CAM-25/26 / MKT-045 remains externally blocked on
+  the redistributable signed whisper.cpp runtime, model manifest (URLs, sizes and
+  SHA-256), and `en_clean` acceptance fixture. Adding an unshippable local executable
+  or hardcoded model provenance would not satisfy the research spec.
+- **Repository state:** `main` is `6123503`, but this worktree's Git metadata is
+  sandbox-read-only and its branch ref remains `39cc258`. `git merge main` fails
+  creating `ORIG_HEAD.lock`; commit and push require Lead or a writable Git session.
+  The capture source paths are unchanged between those two commits, so this work was
+  developed and validated against capture-identical source.
+
+READY R7 39cc258 | FINAL: capture R7/R7b and deterministic focus-flake fix integrated; no known capture regression at freeze | main: Rust 182, Swift Testing 973, XCTest 288 green
+
+## Round 7 final summary — 0.11.0 freeze
+
+Done:
+
+- CAM-46 recording-session camera preview and terminal disconnect delivery; CAM-27
+  offline automatic transcription-language detection; REC B-06 record-time clean
+  voice metadata; MKT-107 opt-in stereo microphone capture; and MKT-097 independent
+  30/60 camera-frame-rate policy are implemented, consumer-wired, and integrated.
+- The stale focus-lookup regression is deterministic: tests use explicit
+  provider-entry/release and lookup-idle boundaries, with periodic polling disabled
+  only for manually driven tests. Production polling remains enabled. The formerly
+  flaky case passed 50/50 separate-process repetitions and all 192 capture tests in
+  seven suites passed before integration.
+- Main `39cc258` contains all teams' R7/R7b work and is green at **182 Rust,
+  973 Swift Testing, and 288 XCTest** tests. No capture-owned automated failure is
+  open at freeze.
+
+Open / not shipping as new work in 0.11.0:
+
+- Live hardware/TCC acceptance remains for camera preview and disconnect, camera
+  30/60 cadence, stereo microphone negotiation, automatic Speech language
+  detection, and record-time clean-voice behavior. Until 07:15, only a concrete QA
+  live-soak bug may change the release; report any such fix and its commit to Lead.
+- CAM-25/26 / MKT-045 remains dependency-blocked on a redistributable signed
+  whisper.cpp runtime/model manifest and fixtures. MKT-148 was architecture-blocked
+  at the freeze and is resolved in the post-R7 work above. MKT-044 remains
+  intentionally skipped because Yapcam has no cloud/server path.
+
+R7 FOCUS-FLAKE | 39cc258 | appSwitchDuringLookupDiscardsStaleSnapshot | integrated; deterministic regression green, live periodic polling unchanged
 
 ## Round 7 follow-up — deterministic focus lookup regression
 
@@ -39,13 +100,14 @@ R7 MKT-097 | fff0368+worktree | cameraFrameRateDefaultsToThirtyIndependentOfScre
   development Mac is not a shipping dependency. Required inputs are a redistributable
   signed runtime/model manifest and fixture; then Capture owns checksum/download,
   runner, timestamps, keyterm prompt and automatic-language tests.
-- **MKT-148 remains architecture-blocked:** the microphone is captured through
+- **MKT-148 was architecture-blocked during R7:** the microphone was captured through
   `AVCaptureAudioDataOutput`, which exposes PCM output settings but no automatic
   gain control. Apple's AGC is a property of a voice-processing
   `AVAudioInputNode`; switching only this option therefore requires a second,
   device-selectable `AVAudioEngine` microphone backend with host-clock, stereo,
-  pause/resume and disconnect parity. Do not label normalization metadata or a
-  custom sample multiplier as voice-processing AGC. No inert flag was added.
+  pause/resume and disconnect parity. The post-R7 implementation above adds that
+  backend; it does not label normalization metadata or a custom sample multiplier
+  as voice-processing AGC.
 - **MKT-210 is Render + Editor owned by its build spec.** Capture's existing
   `VoiceIsolationService` is available for their offline file-processing stage.
 
