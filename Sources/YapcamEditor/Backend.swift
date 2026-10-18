@@ -71,6 +71,30 @@ public struct TimeSpan: Equatable, Sendable { public var startNs: Int64; public 
 }
 
 /// Edit commands; the encoding follows docs/FORMATS.md.
+extension EditorCommand {
+    /// The menu/tooltip name of the edit ("Undo Trim Clip"). nil = generic.
+    var undoName: String? {
+        switch self {
+        case .split: "Split Clip"
+        case .deleteRange: "Delete Range"
+        case .setSpeed: "Change Speed"
+        case .setClipSettings: "Change Clip Settings"
+        case .addZoom, .insertZoom, .insertZoomWith: "Add Zoom"
+        case .updateZoom, .setZoomLens: "Edit Zoom"
+        case .removeZoom: "Remove Zoom"
+        case .insertSource: "Restore Cut"
+        case .restoreClipEdge: "Trim Clip"
+        case .mergeClips: "Merge Clips"
+        case .autoZooms: "Auto Zooms"
+        case .autoSpeedTyping, .applyTypingSuggestion, .dismissTypingSuggestion, .restoreTypingSuggestions: "Typing Speed"
+        case .processSilence: "Silence"
+        case .coalesced(_, let inner): inner.undoName
+        case .batch(let cs): Set(cs.compactMap(\.undoName)).count == 1 ? cs.compactMap(\.undoName).first : nil
+        case .set: nil
+        }
+    }
+}
+
 public enum EditorCommand: Equatable, Sendable {
     case split(atNs: Int64)
     case deleteRange(startNs: Int64, endNs: Int64)
@@ -83,6 +107,10 @@ public enum EditorCommand: Equatable, Sendable {
     case insertZoom(startNs: Int64, endNs: Int64)
     /// Puts a span of the original recording back on the timeline as a clip at an existing clip boundary (restores cuts/trims).
     case insertSource(startNs: Int64, endNs: Int64, atNs: Int64, speed: Double, micGain: Double, systemGain: Double, hideCursor: Bool, disableSmoothing: Bool)
+    /// Grows a clip back over cut-away source at one edge (`sourceNs` = the new source boundary). One undo step; core clamps it.
+    case restoreClipEdge(clipID: String, start: Bool, sourceNs: Int64)
+    /// Joins the clip with its successor into one (S-EDT-26). `keepRight`: the merged clip keeps the right clip's settings.
+    case mergeClips(leftID: String, keepRight: Bool)
     /// New zoom with explicit fields (scale, target, mode, style, lens, enabled, easing): used by split and duplicate so nothing is lost.
     case insertZoomWith(startNs: Int64, endNs: Int64, patch: [String: JSONValue])
     /// A continuous interactive change: edits with the same key less than 100 ms apart share one undo step (core coalesced_edit).

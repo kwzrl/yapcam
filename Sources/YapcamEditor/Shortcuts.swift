@@ -19,7 +19,11 @@ extension EditorModel {
             switch k {
             case "k": paletteVisible = true; return true
             case "e": if mods.contains(.shift) { performExport(.picker); return true }; return false
-            case "s": if mods.contains(.option) { performExport(.saveToFile); return true }; return false
+            case "s":
+                if mods.contains(.option) { performExport(.saveToFile); return true }
+                if mods.contains(.shift) { return false }
+                saveNow(); return true                  // ⌘S: save now (S-01); autosave still runs
+
             case "c":
                 if mods.contains(.option) { performExport(.copyToClipboard); return true }
                 copyFrameHandler?()                  // ⌘C always copies the frame; item settings are copied from the context menus (S-EDT-60)
@@ -27,6 +31,7 @@ extension EditorModel {
             case "v": return pasteSettings()
             case "x": return cutSelection()
             case "d": if selectedZoom != nil { duplicateSelectedZoom(); return true }; return false
+            case "\\": if mods.contains(.shift) { timelineHidden.toggle() } else { sidebarHidden.toggle() }; return true
             case "=", "+": zoomTimeline(by: 1.25); return true
             case "-": zoomTimeline(by: 0.8); return true
             case "0"..."9": return selectInspector(digit: k)

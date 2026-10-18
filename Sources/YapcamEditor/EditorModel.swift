@@ -68,7 +68,7 @@ public final class EditorModel: ObservableObject {
     @Published public internal(set) var showWaveform = true
     @Published public internal(set) var smoothWaveform = false
     /// The document's export model (set by `EditorDocument`) and what the window does to show its export sheet.
-    weak var exportModel: ExportModel?
+    weak var exportModel: ExportModel? { didSet { exportModel?.onStart = { [weak self] in self?.pause() } } }   // starting an export stops playback (MKT-122)
     var showExportPickerHandler: (@MainActor () -> Void)?
     var exportTitle = "Recording"
     /// Rebindable single-key shortcuts (the app's Settings edit `EditorKeyBindings.shared`; tests inject their own).
@@ -172,6 +172,23 @@ public final class EditorModel: ObservableObject {
     public var clips: [TimelineClip] { project.clips }
     public var zooms: [TimelineZoom] { project.zooms }
     public var durationNs: Int64 { project.durationNs }
+    var undoNames = UndoNames()
+    /// Short confirmation under the preview ("Applied 2× to 4 clips"); clears itself after `Toast.duration`.
+    @Published public internal(set) var toast: String?
+    private var toastTask: Task<Void, Never>?
+    /// MKT-182: hide the inspector or the timeline panel (⌘\ / ⇧⌘\) to give the preview the room.
+    @Published public var sidebarHidden = false
+    @Published public var timelineHidden = false
+    func showToast(_ text: String) {
+        toast = text; toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Toast.duration))
+            if !Task.isCancelled { self?.toast = nil }
+        }
+    }
+    /// "Undo Trim Clip" / "Undo" — for the toolbar tooltip and accessibility label.
+    public var undoTitle: String { undoNames.undoTitle }
+    public var redoTitle: String { undoNames.redoTitle }
     public var canUndo: Bool { project.canUndo }
     public var canRedo: Bool { project.canRedo }
     public var settings: JSONValue { project.settings }
@@ -399,12 +416,14 @@ public final class EditorModel: ObservableObject {
         do {
             try project.apply(command)
             didEdit(visualOnly: command.isVisualOnly)
+            undoNames.name(command.undoName, coalesceKey: { if case .coalesced(let k, _) = command { k } else { nil } }(), now: Date())
         } catch {
             lastError = error.localizedDescription
         }
     }
 
-    private func didEdit(visualOnly: Bool = false) {
+    private func didEdit(visualOnly: Bool = false, history: Bool = false) {
+        if !history { undoNames.pushUnnamed() }              // `perform` names it right after; other edits stay unnamed
         revision += 1
         applySpeechToPlayer()
         if case .found = silenceState { silenceState = .idle }   // stale after any edit
@@ -538,11 +557,13 @@ public final class EditorModel: ObservableObject {
 
     public func undo() {
         guard !isClosed, canUndo else { return }
-        do { try project.undo(); didEdit(); selection = .none } catch { lastError = error.localizedDescription }
+        let moment = SourceMoment.source(atTimelineNs: playheadNs, in: clipStarts())
+        do { try project.undo(); didEdit(history: true); followSourceMoment(moment); undoNames.undone(); selection = .none } catch { lastError = error.localizedDescription }
     }
     public func redo() {
         guard !isClosed, canRedo else { return }
-        do { try project.redo(); didEdit() } catch { lastError = error.localizedDescription }
+        let moment = SourceMoment.source(atTimelineNs: playheadNs, in: clipStarts())
+        do { try project.redo(); didEdit(history: true); followSourceMoment(moment); undoNames.redone() } catch { lastError = error.localizedDescription }
     }
 
     public func setSpeed(clipID: String, _ speed: Double) {
